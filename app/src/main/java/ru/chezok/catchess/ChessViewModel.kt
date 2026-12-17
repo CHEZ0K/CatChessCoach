@@ -18,6 +18,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
@@ -33,9 +35,17 @@ data class PendingPromotion(
     val isWhite: Boolean
 )
 
+data class MoveAnimationState(
+    val from: Square,
+    val to: Square,
+    val piece: Piece,
+    val nonce: Long
+)
+
 data class GameUiState(
     val screen: AppScreen = AppScreen.GAME,
     val settings: AppSettings = AppSettings(),
+    val skin: SkinBundle = SkinBundle(),
     val coaches: List<CoachProfile> = emptyList(),
     val activeCoach: CoachProfile = CoachProfile(
         id = 1L,
@@ -48,18 +58,19 @@ data class GameUiState(
     val currentFen: String = Board().fen,
     val displayFen: String = Board().fen,
     val moves: List<MoveRecord> = emptyList(),
-    val viewPlyIndex: Int = -1, // -1 = стартовая позиция, 0..N-1 = индекс в moves
+    val viewPlyIndex: Int = -1,
     val selectedSquare: Square? = null,
     val legalTargets: Set<Square> = emptySet(),
     val pendingPromotion: PendingPromotion? = null,
+    val moveAnim: MoveAnimationState? = null,
     val evalCpWhite: Int = 20,
     val evalMateWhite: Int? = null,
+    val currentWdl: String = "",
     val hintArrowUci: String = "",
     val threatArrowUci: String = "",
     val manualHintArrowUci: String = "",
     val coachMessage: String = "Мур... Снова за доской. Делай первый ход, посмотрим, чему ты научился.",
     val coachSource: String = "FALLBACK",
-    val isCoachThinking: Boolean = false,
     val isBotThinking: Boolean = false,
     val isEngineReady: Boolean = false,
     val engineStatus: String = "Запуск Stockfish...",
@@ -91,12 +102,21 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
 
     private var board = Board()
     private var lastPositionEval = EngineEval(scoreCpWhite = 20)
+    private var lastEvalFen = ""
+    private var lastHintFen = ""
+    private var lastHintDepth = 0
+    private var animCounter = 1L
+    private var gameSessionId = 1L
+
     private var activeJob: Job? = null
-    private var coachJob: Job? = null
+    private val coachMutex = Mutex()
 
     init {
         viewModelScope.launch {
             val loadedSettings = settingsStore.load()
+            val skin = withContext(Dispatchers.IO) {
+                SkinLoader.load(application, loadedSettings.useExternalSkin, loadedSettings.skinPieceCropSquare)
+            }
             val coaches = withContext(Dispatchers.IO) { db.getAllCoaches() }
             val activeCoach = coaches.firstOrNull { it.id == loadedSettings.activeCoachId } ?: coaches.first()
             val cacheCnt = withContext(Dispatchers.IO) { db.getCacheCount() }
@@ -105,6 +125,7 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
             _ui.update {
                 it.copy(
                     settings = loadedSettings,
+                    skin = skin,
                     coaches = coaches,
                     activeCoach = activeCoach,
                     cacheCount = cacheCnt,
@@ -112,26 +133,17 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
 
-            val ok = engine.ensureStarted(loadedSettings.engineThreads, loadedSettings.engineHashMb)
+            val ok = engine.ensureStarted(loadedSettings)
             _ui.update {
-                it.copy(
-                    isEngineReady = ok,
-                    engineStatus = engine.engineStatus
-                )
+                it.copy(isEngineReady = ok, engineStatus = engine.engineStatus)
             }
             startNewGame()
         }
     }
 
-    // --- Навигация ---
-
     fun openScreen(screen: AppScreen) {
-        if (screen == AppScreen.HISTORY) {
-            refreshHistory()
-        }
-        if (screen == AppScreen.SETTINGS) {
-            refreshCacheCount()
-        }
+        if (screen == AppScreen.HISTORY) refreshHistory()
+        if (screen == AppScreen.SETTINGS) refreshCacheCount()
         _ui.update { it.copy(screen = screen, showQuickSettings = false) }
     }
 
@@ -143,17 +155,29 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
         _ui.update { it.copy(showResignDialog = show) }
     }
 
-    // --- Настройки ---
+    fun reloadSkin() {
+        val s = _ui.value.settings
+        viewModelScope.launch {
+            val skin = withContext(Dispatchers.IO) {
+                SkinLoader.load(getApplication(), s.useExternalSkin, s.skinPieceCropSquare)
+            }
+            _ui.update { it.copy(skin = skin) }
+        }
+    }
 
     fun updateSettings(transform: (AppSettings) -> AppSettings) {
-        val next = transform(_ui.value.settings)
+        val prev = _ui.value.settings
+        val next = transform(prev)
         settingsStore.save(next)
         val coaches = _ui.value.coaches
         val activeCoach = coaches.firstOrNull { it.id == next.activeCoachId } ?: _ui.value.activeCoach
         _ui.update { it.copy(settings = next, activeCoach = activeCoach) }
 
+        if (prev.useExternalSkin != next.useExternalSkin || prev.skinPieceCropSquare != next.skinPieceCropSquare) {
+            reloadSkin()
+        }
         viewModelScope.launch {
-            engine.ensureStarted(next.engineThreads, next.engineHashMb)
+            engine.ensureStarted(next)
         }
     }
 
@@ -165,11 +189,7 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
             val updatedSettings = _ui.value.settings.copy(activeCoachId = selected.id)
             settingsStore.save(updatedSettings)
             _ui.update {
-                it.copy(
-                    coaches = all,
-                    activeCoach = selected,
-                    settings = updatedSettings
-                )
+                it.copy(coaches = all, activeCoach = selected, settings = updatedSettings)
             }
         }
     }
@@ -182,9 +202,7 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
             val fallbackCoach = all.first()
             val updatedSettings = if (_ui.value.settings.activeCoachId == coachId) {
                 _ui.value.settings.copy(activeCoachId = fallbackCoach.id).also { settingsStore.save(it) }
-            } else {
-                _ui.value.settings
-            }
+            } else _ui.value.settings
             _ui.update {
                 it.copy(
                     coaches = all,
@@ -201,11 +219,7 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
             val ctx = getApplication<Application>()
             val input = ctx.contentResolver.openInputStream(uri) ?: return null
             val outFile = File(ctx.filesDir, "${prefix}_${System.currentTimeMillis()}.jpg")
-            input.use { inp ->
-                FileOutputStream(outFile).use { out ->
-                    inp.copyTo(out)
-                }
-            }
+            input.use { inp -> FileOutputStream(outFile).use { out -> inp.copyTo(out) } }
             outFile.absolutePath
         } catch (_: Exception) {
             null
@@ -235,14 +249,12 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
 
     fun exportCacheJson(): String = db.exportCacheToJson()
 
-    fun importCacheJson(json: String): String {
-        return try {
-            val count = db.importCacheFromJson(json)
-            refreshCacheCount()
-            "Импортировано фраз: $count"
-        } catch (e: Exception) {
-            "Ошибка JSON: ${e.message}"
-        }
+    fun importCacheJson(json: String): String = try {
+        val count = db.importCacheFromJson(json)
+        refreshCacheCount()
+        "Импортировано фраз: $count"
+    } catch (e: Exception) {
+        "Ошибка JSON: ${e.message}"
     }
 
     private fun refreshCacheCount() {
@@ -252,14 +264,17 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    // --- Новая партия ---
-
     fun startNewGame() {
         activeJob?.cancel()
-        coachJob?.cancel()
+        gameSessionId++
+        val sessionId = gameSessionId
 
         board = Board()
         lastPositionEval = EngineEval(scoreCpWhite = 20)
+        lastEvalFen = ""
+        lastHintFen = ""
+        lastHintDepth = 0
+
         val s = _ui.value.settings
         val side = when (s.playerSide) {
             "BLACK" -> Side.BLACK
@@ -279,8 +294,10 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
                 selectedSquare = null,
                 legalTargets = emptySet(),
                 pendingPromotion = null,
+                moveAnim = null,
                 evalCpWhite = 20,
                 evalMateWhite = null,
+                currentWdl = "",
                 hintArrowUci = "",
                 threatArrowUci = "",
                 manualHintArrowUci = "",
@@ -297,41 +314,43 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
 
         activeJob = viewModelScope.launch {
             engine.newGame()
-            // Стартовая реплика тренера
-            val sideRu = if (side == Side.WHITE) "белыми" else "чёрными"
-            val eloLabel = if (s.botUnlimited) "максимальной силе" else "${s.botElo} Эло"
-            requestCoachComment(
+            val initEval = engine.analyzePosition(board.fen, s)
+            lastPositionEval = initEval
+            lastEvalFen = MoveAnalyzer.normalizeFen(board.fen)
+            _ui.update {
+                it.copy(
+                    hintArrowUci = initEval.bestMoveUci,
+                    evalCpWhite = initEval.scoreCpWhite,
+                    evalMateWhite = initEval.mateWhite,
+                    currentWdl = initEval.wdl
+                )
+            }
+
+            val playerColorRu = if (side == Side.WHITE) "БЕЛЫМИ" else "ЧЁРНЫМИ"
+            val botColorRu = if (side == Side.WHITE) "ЧЁРНЫМИ" else "БЕЛЫМИ"
+            val eloLabel = if (s.botUnlimited || s.botMode == "MAX") "MAX" else "${s.botElo} Эло"
+            enqueueCoachComment(
+                sessionId = sessionId,
                 eventType = "start",
                 phase = "opening",
                 ecoCode = "",
-                factSummary = "Началась новая партия. Игрок играет $sideRu против бота на $eloLabel. Поприветствуй игрока перед первым ходом.",
+                factSummary = "Новая партия. ИГРОК играет $playerColorRu, ТЫ (бот-тренер) играешь $botColorRu на силе $eloLabel. Поприветствуй игрока.",
                 attachToMoveIndex = null
             )
 
-            // Базовая оценка стартовой позиции для стрелки подсказки
-            if (side == Side.WHITE) {
-                val initEval = engine.analyzePosition(board.fen, depth = 10, moveTimeMs = 250L)
-                lastPositionEval = initEval
-                _ui.update { it.copy(hintArrowUci = initEval.bestMoveUci) }
-            } else {
-                // Игрок играет чёрными — бот ходит первым
-                performBotTurn()
+            if (side == Side.BLACK) {
+                performBotTurn(sessionId)
             }
         }
     }
 
-    // --- Взаимодействие с доской ---
-
     fun onSquareTap(sq: Square) {
         val state = _ui.value
         if (state.gameResult != "*" || state.isBotThinking) return
-
-        // Если смотрим старый ход — возвращаемся в актуальную позицию
-        if (state.viewPlyIndex != state.moves.size - 1) {
-            jumpToPly(state.moves.size - 1)
+        if (state.viewPlyIndex != state.moves.lastIndex) {
+            jumpToPly(state.moves.lastIndex)
             return
         }
-
         if (board.sideToMove != state.playerSide) return
 
         val selected = state.selectedSquare
@@ -348,10 +367,7 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
 
         val piece = board.getPiece(sq)
         if (piece != Piece.NONE && piece.pieceSide == state.playerSide) {
-            val targets = board.legalMoves()
-                .filter { it.from == sq }
-                .map { it.to }
-                .toSet()
+            val targets = board.legalMoves().filter { it.from == sq }.map { it.to }.toSet()
             _ui.update { it.copy(selectedSquare = sq, legalTargets = targets) }
         } else {
             _ui.update { it.copy(selectedSquare = null, legalTargets = emptySet()) }
@@ -361,12 +377,11 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
     fun onPieceDrop(from: Square, to: Square) {
         val state = _ui.value
         if (state.gameResult != "*" || state.isBotThinking) return
-        if (state.viewPlyIndex != state.moves.size - 1) return
+        if (state.viewPlyIndex != state.moves.lastIndex) return
         if (board.sideToMove != state.playerSide) return
         if (from == to) return
 
-        val legal = board.legalMoves().any { it.from == from && it.to == to }
-        if (legal) {
+        if (board.legalMoves().any { it.from == from && it.to == to }) {
             tryPlayerMove(from, to)
         } else {
             _ui.update { it.copy(selectedSquare = null, legalTargets = emptySet()) }
@@ -376,8 +391,6 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
     private fun tryPlayerMove(from: Square, to: Square) {
         val matching = board.legalMoves().filter { it.from == from && it.to == to }
         if (matching.isEmpty()) return
-
-        // Проверка на превращение пешки
         if (matching.size > 1 && matching.any { it.promotion != Piece.NONE }) {
             _ui.update {
                 it.copy(
@@ -388,7 +401,6 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
             }
             return
         }
-
         executePlayerMove(matching.first())
     }
 
@@ -414,25 +426,23 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun executePlayerMove(move: Move) {
         activeJob?.cancel()
+        val sessionId = gameSessionId
         activeJob = viewModelScope.launch {
             val s = _ui.value.settings
             val boardBefore = board.clone()
             val fenBefore = boardBefore.fen
+            val normBefore = MoveAnalyzer.normalizeFen(fenBefore)
             val moverSide = boardBefore.sideToMove
             val sideStr = if (moverSide == Side.WHITE) "W" else "B"
             val san = MoveAnalyzer.moveToSan(boardBefore, move)
             val uci = move.toString()
+            val movingPiece = boardBefore.getPiece(move.from)
 
-            // Убеждаемся, что у нас есть оценка позиции ДО хода
-            val evalBefore = if (lastPositionEval.bestMoveUci.isNotBlank() || _ui.value.moves.isNotEmpty()) {
-                lastPositionEval
-            } else {
-                engine.analyzePosition(fenBefore, depth = s.analysisDepth.coerceAtMost(12), moveTimeMs = 300L)
-            }
-
+            // Делаем ход и сразу запускаем плавную анимацию, чтобы ожидание движка не чувствовалось
             board.doMove(move)
             val fenAfter = board.fen
             val ply = _ui.value.moves.size + 1
+            val anim = MoveAnimationState(move.from, move.to, movingPiece, ++animCounter)
 
             _ui.update {
                 it.copy(
@@ -441,39 +451,51 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
                     selectedSquare = null,
                     legalTargets = emptySet(),
                     manualHintArrowUci = "",
+                    moveAnim = anim,
                     isBotThinking = !isGameOver(board)
                 )
             }
 
-            // Анализируем позицию ПОСЛЕ хода игрока
-            val evalAfter = if (board.isMated) {
-                val mateVal = if (moverSide == Side.WHITE) 1 else -1
-                EngineEval(scoreCpWhite = mateVal * 10000, mateWhite = mateVal, depth = s.analysisDepth)
-            } else if (board.isDraw) {
-                EngineEval(scoreCpWhite = 0, mateWhite = null, depth = s.analysisDepth)
+            // Повторно используем точную оценку ДО хода, если совпадает FEN
+            val evalBefore = if (lastEvalFen == normBefore && lastPositionEval.bestMoveUci.isNotBlank()) {
+                lastPositionEval
             } else {
-                engine.analyzePosition(fenAfter, depth = s.analysisDepth, moveTimeMs = 420L)
+                engine.analyzePosition(fenBefore, s)
+            }
+
+            val evalAfter = when {
+                board.isMated -> {
+                    val mateVal = if (moverSide == Side.WHITE) 1 else -1
+                    EngineEval(scoreCpWhite = mateVal * 10000, mateWhite = mateVal, depth = s.analysisDepth)
+                }
+                board.isDraw -> EngineEval(scoreCpWhite = 0, mateWhite = null, depth = s.analysisDepth)
+                else -> engine.analyzePosition(fenAfter, s)
             }
             lastPositionEval = evalAfter
+            lastEvalFen = MoveAnalyzer.normalizeFen(fenAfter)
+            lastHintFen = ""
+            lastHintDepth = 0
 
             val uciList = _ui.value.moves.map { it.uci } + uci
             val exactOpening = OpeningBook.exactMatch(uciList)
             val latestOpening = OpeningBook.latestMatch(uciList)
 
-            val winBefore = MoveAnalyzer.winPercentForSide(evalBefore.scoreCpWhite, evalBefore.mateWhite, sideStr)
-            val winAfter = MoveAnalyzer.winPercentForSide(evalAfter.scoreCpWhite, evalAfter.mateWhite, sideStr)
-            val acc = if (exactOpening != null) 100.0 else MoveAnalyzer.moveAccuracy(winBefore, winAfter)
-
-            val moveClass = MoveAnalyzer.classifyMove(
+            val winBefore = MoveAnalyzer.winPercentForClassification(evalBefore.scoreCpWhite, evalBefore.mateWhite, sideStr)
+            val winAfter = MoveAnalyzer.winPercentForClassification(evalAfter.scoreCpWhite, evalAfter.mateWhite, sideStr)
+            val clsResult = MoveAnalyzer.classifyMoveDetailed(
                 isBook = exactOpening != null,
                 playedUci = uci,
-                bestMoveUci = evalBefore.bestMoveUci,
-                winBeforeMover = winBefore,
-                winAfterMover = winAfter,
+                evalBefore = evalBefore,
+                evalAfter = evalAfter,
                 boardBefore = boardBefore,
                 boardAfter = board,
                 moverSide = moverSide
             )
+            val acc = if (clsResult.moveClass == MoveClass.BOOK || clsResult.moveClass == MoveClass.FORCED) {
+                100.0
+            } else {
+                MoveAnalyzer.moveAccuracy(winBefore, winAfter)
+            }
 
             val bestBeforeSan = MoveAnalyzer.uciToSan(fenBefore, evalBefore.bestMoveUci)
 
@@ -491,7 +513,7 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
                 winProbBefore = winBefore,
                 winProbAfter = winAfter,
                 accuracy = acc,
-                moveClass = moveClass,
+                moveClass = clsResult.moveClass,
                 bestMoveUci = evalBefore.bestMoveUci,
                 bestMoveSan = bestBeforeSan,
                 threatMoveUci = "",
@@ -501,7 +523,10 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
                 coachText = "",
                 coachSource = "NONE",
                 coachId = _ui.value.activeCoach.id,
-                depth = evalAfter.depth
+                depth = evalAfter.depth,
+                wdl = evalAfter.wdl,
+                pv2DiffWin = clsResult.pv2DiffWin,
+                seeSac = clsResult.seeSac
             )
 
             val updatedMoves = _ui.value.moves + record
@@ -514,6 +539,7 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
                     viewPlyIndex = moveIdx,
                     evalCpWhite = evalAfter.scoreCpWhite,
                     evalMateWhite = evalAfter.mateWhite,
+                    currentWdl = evalAfter.wdl,
                     openingEco = latestOpening?.eco ?: it.openingEco,
                     openingName = latestOpening?.nameRu ?: it.openingName,
                     whiteAccuracy = wAcc,
@@ -521,45 +547,46 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
 
-            // Проверяем окончание партии после хода игрока
             val endInfo = detectGameEnd(board)
             if (endInfo != null) {
-                finishGame(endInfo.first, endInfo.second, moveIdx)
+                finishGame(sessionId, endInfo.first, endInfo.second, moveIdx)
                 return@launch
             }
 
-            // Комментарий тренера по ходу игрока (в фоне, не тормозит бота)
+            val playerColorRu = if (moverSide == Side.WHITE) "Белые" else "Чёрные"
+            val evalForPlayer = MoveAnalyzer.formatEvalForSide(evalAfter.scoreCpWhite, evalAfter.mateWhite, sideStr)
             val phase = MoveAnalyzer.detectPhase(fenAfter, ply)
-            val evalFormatted = MoveAnalyzer.formatEval(evalAfter.scoreCpWhite, evalAfter.mateWhite)
-            val fact = buildString {
-                append("Игрок сделал ход $san. ")
-                append("Классификация Stockfish: ${moveClass.titleRu}. ")
+            val playerFact = buildString {
+                append("ИГРОК ($playerColorRu) сделал ход $san. Это ход ИГРОКА (НЕ твой). ")
+                append("Оценка Stockfish: ${clsResult.moveClass.titleRu}. ")
                 if (exactOpening != null) append("Дебют: ${exactOpening.nameRu} (${exactOpening.eco}). ")
-                append("Оценка позиции: $evalFormatted (положительная в пользу белых). ")
-                if (moveClass in listOf(MoveClass.INACCURACY, MoveClass.MISTAKE, MoveClass.MISS, MoveClass.BLUNDER) && bestBeforeSan.isNotBlank()) {
-                    append("Сильнее было пойти $bestBeforeSan. ")
+                if (clsResult.moveClass == MoveClass.BRILLIANT) append("Настоящая жертва материала (SEE ${clsResult.seeSac}). ")
+                if (clsResult.moveClass == MoveClass.GREAT) append("Единственный сильный ход (отрыв от 2-й линии ${clsResult.pv2DiffWin.toInt()}%). ")
+                append("Оценка с точки зрения ИГРОКА: $evalForPlayer (плюс = лучше игроку). ")
+                if (clsResult.moveClass in listOf(MoveClass.INACCURACY, MoveClass.MISTAKE, MoveClass.MISS, MoveClass.BLUNDER) && bestBeforeSan.isNotBlank()) {
+                    append("Лучше было пойти $bestBeforeSan. ")
                 }
-                if (board.isKingAttacked) append("Объявлен шах. ")
+                if (board.isKingAttacked) append("Шах! ")
             }
-            requestCoachComment(
-                eventType = moveClass.eventTag,
+
+            enqueueCoachComment(
+                sessionId = sessionId,
+                eventType = clsResult.moveClass.eventTag,
                 phase = phase,
                 ecoCode = exactOpening?.eco.orEmpty(),
-                factSummary = fact,
+                factSummary = playerFact,
                 attachToMoveIndex = moveIdx
             )
 
             persistCurrentGame()
-
-            // Небольшая пауза для естественного ритма и ход бота
-            delay(260)
-            performBotTurn()
+            delay(180)
+            performBotTurn(sessionId)
         }
     }
 
-    private suspend fun performBotTurn() {
+    private suspend fun performBotTurn(sessionId: Long) {
         val s = _ui.value.settings
-        if (isGameOver(board)) {
+        if (sessionId != gameSessionId || isGameOver(board)) {
             _ui.update { it.copy(isBotThinking = false) }
             return
         }
@@ -568,11 +595,19 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
 
         val boardBefore = board.clone()
         val fenBefore = boardBefore.fen
-        val evalBefore = lastPositionEval
+        val normBefore = MoveAnalyzer.normalizeFen(fenBefore)
         val botSide = boardBefore.sideToMove
         val sideStr = if (botSide == Side.WHITE) "W" else "B"
+        val playerSideStr = if (_ui.value.playerSide == Side.WHITE) "W" else "B"
 
-        var botUci = engine.getBotMove(fenBefore, s.botElo, s.botUnlimited)
+        val evalBefore = if (lastEvalFen == normBefore && lastPositionEval.bestMoveUci.isNotBlank()) {
+            lastPositionEval
+        } else {
+            engine.analyzePosition(fenBefore, s)
+        }
+
+        val uciBefore = _ui.value.moves.map { it.uci }
+        var botUci = engine.getBotMove(fenBefore, uciBefore, s)
         var move = MoveAnalyzer.uciToMove(board, botUci)
         if (move == null) {
             val legal = board.legalMoves()
@@ -584,43 +619,57 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
             botUci = move.toString()
         }
 
+        val movingPiece = boardBefore.getPiece(move.from)
         val san = MoveAnalyzer.moveToSan(boardBefore, move)
         board.doMove(move)
         val fenAfter = board.fen
         val ply = _ui.value.moves.size + 1
+        val anim = MoveAnimationState(move.from, move.to, movingPiece, ++animCounter)
 
-        // Оценка после хода бота + лучший ответ игрока + главная угроза бота
-        val evalAfter = if (board.isMated) {
-            val mateVal = if (botSide == Side.WHITE) 1 else -1
-            EngineEval(scoreCpWhite = mateVal * 10000, mateWhite = mateVal, depth = s.analysisDepth)
-        } else if (board.isDraw) {
-            EngineEval(scoreCpWhite = 0, mateWhite = null, depth = s.analysisDepth)
-        } else {
-            engine.analyzePosition(fenAfter, depth = s.analysisDepth, moveTimeMs = 420L)
+        _ui.update {
+            it.copy(
+                currentFen = fenAfter,
+                displayFen = fenAfter,
+                moveAnim = anim
+            )
+        }
+
+        val evalAfter = when {
+            board.isMated -> {
+                val mateVal = if (botSide == Side.WHITE) 1 else -1
+                EngineEval(scoreCpWhite = mateVal * 10000, mateWhite = mateVal, depth = s.analysisDepth)
+            }
+            board.isDraw -> EngineEval(scoreCpWhite = 0, mateWhite = null, depth = s.analysisDepth)
+            else -> engine.analyzePosition(fenAfter, s)
         }
         lastPositionEval = evalAfter
+        lastEvalFen = MoveAnalyzer.normalizeFen(fenAfter)
+        lastHintFen = ""
+        lastHintDepth = 0
 
-        val threatUci = if (!isGameOver(board)) engine.findOpponentThreat(fenAfter) else ""
+        val threatUci = if (!isGameOver(board)) engine.findOpponentThreat(fenAfter, evalAfter, s) else ""
         val threatSan = if (threatUci.isNotBlank()) MoveAnalyzer.uciToSan(fenAfter, threatUci) else ""
 
-        val uciList = _ui.value.moves.map { it.uci } + botUci
+        val uciList = uciBefore + botUci
         val exactOpening = OpeningBook.exactMatch(uciList)
         val latestOpening = OpeningBook.latestMatch(uciList)
 
-        val winBefore = MoveAnalyzer.winPercentForSide(evalBefore.scoreCpWhite, evalBefore.mateWhite, sideStr)
-        val winAfter = MoveAnalyzer.winPercentForSide(evalAfter.scoreCpWhite, evalAfter.mateWhite, sideStr)
-        val acc = if (exactOpening != null) 100.0 else MoveAnalyzer.moveAccuracy(winBefore, winAfter)
-
-        val moveClass = MoveAnalyzer.classifyMove(
+        val winBefore = MoveAnalyzer.winPercentForClassification(evalBefore.scoreCpWhite, evalBefore.mateWhite, sideStr)
+        val winAfter = MoveAnalyzer.winPercentForClassification(evalAfter.scoreCpWhite, evalAfter.mateWhite, sideStr)
+        val clsResult = MoveAnalyzer.classifyMoveDetailed(
             isBook = exactOpening != null,
             playedUci = botUci,
-            bestMoveUci = evalBefore.bestMoveUci,
-            winBeforeMover = winBefore,
-            winAfterMover = winAfter,
+            evalBefore = evalBefore,
+            evalAfter = evalAfter,
             boardBefore = boardBefore,
             boardAfter = board,
             moverSide = botSide
         )
+        val acc = if (clsResult.moveClass == MoveClass.BOOK || clsResult.moveClass == MoveClass.FORCED) {
+            100.0
+        } else {
+            MoveAnalyzer.moveAccuracy(winBefore, winAfter)
+        }
 
         val bestReplySan = MoveAnalyzer.uciToSan(fenAfter, evalAfter.bestMoveUci)
 
@@ -638,7 +687,7 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
             winProbBefore = winBefore,
             winProbAfter = winAfter,
             accuracy = acc,
-            moveClass = moveClass,
+            moveClass = clsResult.moveClass,
             bestMoveUci = evalAfter.bestMoveUci,
             bestMoveSan = bestReplySan,
             threatMoveUci = threatUci,
@@ -648,7 +697,10 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
             coachText = "",
             coachSource = "NONE",
             coachId = _ui.value.activeCoach.id,
-            depth = evalAfter.depth
+            depth = evalAfter.depth,
+            wdl = evalAfter.wdl,
+            pv2DiffWin = clsResult.pv2DiffWin,
+            seeSac = clsResult.seeSac
         )
 
         val updatedMoves = _ui.value.moves + record
@@ -657,12 +709,11 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
 
         _ui.update {
             it.copy(
-                currentFen = fenAfter,
-                displayFen = fenAfter,
                 moves = updatedMoves,
                 viewPlyIndex = moveIdx,
                 evalCpWhite = evalAfter.scoreCpWhite,
                 evalMateWhite = evalAfter.mateWhite,
+                currentWdl = evalAfter.wdl,
                 hintArrowUci = evalAfter.bestMoveUci,
                 threatArrowUci = threatUci,
                 openingEco = latestOpening?.eco ?: it.openingEco,
@@ -675,26 +726,33 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
 
         val endInfo = detectGameEnd(board)
         if (endInfo != null) {
-            finishGame(endInfo.first, endInfo.second, moveIdx)
+            finishGame(sessionId, endInfo.first, endInfo.second, moveIdx)
             return
         }
 
-        // Если бот зевнул или создал острую угрозу/дебют — тренер комментирует и ответ бота
-        if (exactOpening != null || moveClass in listOf(MoveClass.BLUNDER, MoveClass.MISTAKE) || threatUci.isNotBlank() || ply == 1) {
+        // Комментируем ход БОТА только на ключевых моментах, чтобы не затирать оценку хода игрока без повода
+        val shouldCommentBot = (ply == 1) ||
+            clsResult.moveClass in listOf(MoveClass.BLUNDER, MoveClass.MISTAKE, MoveClass.BRILLIANT) ||
+            threatSan.isNotBlank()
+
+        if (shouldCommentBot) {
+            val botColorRu = if (botSide == Side.WHITE) "Белые" else "Чёрные"
+            val evalForPlayer = MoveAnalyzer.formatEvalForSide(evalAfter.scoreCpWhite, evalAfter.mateWhite, playerSideStr)
             val phase = MoveAnalyzer.detectPhase(fenAfter, ply)
-            val evalFormatted = MoveAnalyzer.formatEval(evalAfter.scoreCpWhite, evalAfter.mateWhite)
-            val fact = buildString {
-                append("Соперник (бот) ответил ходом $san (${moveClass.titleRu}). ")
+            val botFact = buildString {
+                append("ТЫ (бот, $botColorRu) ответил ходом $san. Это ТВОЙ ход (НЕ игрока). ")
+                append("Оценка хода бота: ${clsResult.moveClass.titleRu}. ")
                 if (exactOpening != null) append("Дебют: ${exactOpening.nameRu} (${exactOpening.eco}). ")
-                append("Текущая оценка: $evalFormatted. ")
-                if (threatSan.isNotBlank()) append("Главная угроза соперника: $threatSan. ")
-                if (bestReplySan.isNotBlank()) append("Лучший ответ для игрока: $bestReplySan. ")
+                append("Оценка для ИГРОКА: $evalForPlayer. ")
+                if (threatSan.isNotBlank()) append("Ты создал реальную угрозу: $threatSan. ")
+                if (bestReplySan.isNotBlank()) append("Лучший ответ игрока: $bestReplySan. ")
             }
-            requestCoachComment(
-                eventType = if (exactOpening != null) "book" else moveClass.eventTag,
+            enqueueCoachComment(
+                sessionId = sessionId,
+                eventType = if (exactOpening != null) "book" else clsResult.moveClass.eventTag,
                 phase = phase,
                 ecoCode = exactOpening?.eco.orEmpty(),
-                factSummary = fact,
+                factSummary = botFact,
                 attachToMoveIndex = moveIdx
             )
         }
@@ -702,28 +760,57 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
         persistCurrentGame()
     }
 
-    // --- Подсказка, Отмена, Сдача, Навигация по ходам ---
-
+    /**
+     * Подсказка: детерминированный кэшированный PV1.
+     * Повторное нажатие на той же позиции НЕ меняет мнение случайно, а углубляет поиск (depth + 4).
+     */
     fun requestHint() {
         val state = _ui.value
         if (state.gameResult != "*" || state.isBotThinking) return
-        if (state.viewPlyIndex != state.moves.size - 1) {
-            jumpToPly(state.moves.size - 1)
+        if (state.viewPlyIndex != state.moves.lastIndex) {
+            jumpToPly(state.moves.lastIndex)
         }
+        val sessionId = gameSessionId
         viewModelScope.launch {
-            val eval = engine.analyzePosition(board.fen, depth = state.settings.analysisDepth, moveTimeMs = 450L)
+            val s = _ui.value.settings
+            val currentFen = board.fen
+            val normFen = MoveAnalyzer.normalizeFen(currentFen)
+            val isRepeat = (normFen == lastHintFen && lastHintDepth > 0)
+            val targetDepth = if (isRepeat) (lastHintDepth + 4).coerceAtMost(24) else s.analysisDepth
+
+            val eval = engine.analyzePosition(
+                fen = currentFen,
+                settings = s,
+                depthOverride = targetDepth,
+                bypassCache = isRepeat
+            )
+            lastHintFen = normFen
+            lastHintDepth = targetDepth
+            lastPositionEval = eval
+            lastEvalFen = normFen
+
             val bestUci = eval.bestMoveUci
             if (bestUci.length < 4) return@launch
-            val bestSan = MoveAnalyzer.uciToSan(board.fen, bestUci)
-            _ui.update { it.copy(manualHintArrowUci = bestUci, hintArrowUci = bestUci) }
+            val bestSan = MoveAnalyzer.uciToSan(currentFen, bestUci)
+            val sideStr = if (board.sideToMove == Side.WHITE) "W" else "B"
+            val evalFmt = MoveAnalyzer.formatEvalForSide(eval.scoreCpWhite, eval.mateWhite, sideStr)
 
-            val phase = MoveAnalyzer.detectPhase(board.fen, state.moves.size)
-            val evalFmt = MoveAnalyzer.formatEval(eval.scoreCpWhite, eval.mateWhite)
-            requestCoachComment(
+            _ui.update {
+                it.copy(
+                    manualHintArrowUci = bestUci,
+                    hintArrowUci = bestUci,
+                    evalCpWhite = eval.scoreCpWhite,
+                    evalMateWhite = eval.mateWhite,
+                    currentWdl = eval.wdl
+                )
+            }
+
+            enqueueCoachComment(
+                sessionId = sessionId,
                 eventType = "hint",
-                phase = phase,
+                phase = MoveAnalyzer.detectPhase(currentFen, state.moves.size),
                 ecoCode = "",
-                factSummary = "Игрок нажал Подсказку. Stockfish советует ход $bestSan (оценка $evalFmt). Коротко и в образе объясни, зачем этот ход.",
+                factSummary = "ИГРОК попросил подсказку. Stockfish (глубина ${eval.depth}) рекомендует ход $bestSan (оценка для игрока $evalFmt). Коротко объясни суть.",
                 attachToMoveIndex = null
             )
         }
@@ -733,13 +820,10 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
         val state = _ui.value
         if (state.moves.isEmpty() || state.isBotThinking) return
         activeJob?.cancel()
-        coachJob?.cancel()
+        gameSessionId++
 
         val playerSideStr = if (state.playerSide == Side.WHITE) "W" else "B"
         val mutableMoves = state.moves.toMutableList()
-        if (mutableMoves.isEmpty()) return
-
-        // Откатываем ответ бота + последний ход игрока
         if (mutableMoves.last().side != playerSideStr) {
             mutableMoves.removeAt(mutableMoves.lastIndex)
         }
@@ -750,6 +834,9 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
         val newFen = mutableMoves.lastOrNull()?.fenAfter ?: Board().fen
         board = Board()
         board.loadFromFen(newFen)
+        lastEvalFen = ""
+        lastHintFen = ""
+        lastHintDepth = 0
 
         val lastRec = mutableMoves.lastOrNull()
         val (wAcc, bAcc) = computeAccuracies(mutableMoves)
@@ -762,11 +849,13 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
                 viewPlyIndex = mutableMoves.lastIndex,
                 selectedSquare = null,
                 legalTargets = emptySet(),
+                moveAnim = null,
                 manualHintArrowUci = "",
                 hintArrowUci = lastRec?.bestMoveUci.orEmpty(),
                 threatArrowUci = lastRec?.threatMoveUci.orEmpty(),
                 evalCpWhite = lastRec?.evalCpAfter ?: 20,
                 evalMateWhite = lastRec?.mateAfter,
+                currentWdl = lastRec?.wdl.orEmpty(),
                 whiteAccuracy = wAcc,
                 blackAccuracy = bAcc,
                 gameResult = "*",
@@ -777,7 +866,10 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         viewModelScope.launch {
-            lastPositionEval = engine.analyzePosition(board.fen, depth = 10, moveTimeMs = 250L)
+            val ev = engine.analyzePosition(board.fen, _ui.value.settings)
+            lastPositionEval = ev
+            lastEvalFen = MoveAnalyzer.normalizeFen(board.fen)
+            _ui.update { it.copy(hintArrowUci = ev.bestMoveUci, currentWdl = ev.wdl) }
             persistCurrentGame()
         }
     }
@@ -786,10 +878,11 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
         val state = _ui.value
         if (state.gameResult != "*") return
         activeJob?.cancel()
+        val sessionId = gameSessionId
         val result = if (state.playerSide == Side.WHITE) "0-1" else "1-0"
         _ui.update { it.copy(showResignDialog = false, isBotThinking = false) }
         viewModelScope.launch {
-            finishGame(result, "Сдача", state.moves.lastIndex.takeIf { it >= 0 })
+            finishGame(sessionId, result, "Сдача", state.moves.lastIndex.takeIf { it >= 0 })
         }
     }
 
@@ -798,16 +891,17 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
         val clamped = index.coerceIn(-1, moves.lastIndex)
         val rec = if (clamped >= 0) moves[clamped] else null
         val fen = rec?.fenAfter ?: Board().fen
-
         _ui.update {
             it.copy(
                 viewPlyIndex = clamped,
                 displayFen = fen,
+                moveAnim = null,
                 selectedSquare = null,
                 legalTargets = emptySet(),
                 evalCpWhite = rec?.evalCpAfter ?: 20,
                 evalMateWhite = rec?.mateAfter,
-                coachMessage = rec?.coachText?.takeIf { t -> t.isNotBlank() } ?: it.coachMessage,
+                currentWdl = rec?.wdl.orEmpty(),
+                coachMessage = rec?.coachText?.takeIf(String::isNotBlank) ?: it.coachMessage,
                 coachSource = rec?.coachSource?.takeIf { s -> s != "NONE" } ?: it.coachSource
             )
         }
@@ -816,9 +910,7 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
     fun stepPrev() = jumpToPly(_ui.value.viewPlyIndex - 1)
     fun stepNext() = jumpToPly(_ui.value.viewPlyIndex + 1)
 
-    // --- Завершение и сохранение партии ---
-
-    private suspend fun finishGame(result: String, termination: String, attachMoveIndex: Int?) {
+    private suspend fun finishGame(sessionId: Long, result: String, termination: String, attachMoveIndex: Int?) {
         val state = _ui.value
         val playerWon = (result == "1-0" && state.playerSide == Side.WHITE) ||
             (result == "0-1" && state.playerSide == Side.BLACK)
@@ -830,74 +922,62 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
             else -> "loss"
         }
 
-        _ui.update {
-            it.copy(
-                gameResult = result,
-                gameTermination = termination,
-                isBotThinking = false
-            )
-        }
-
-        val fact = "Партия завершена. Результат: $result ($termination). " +
-            "Точность белых: ${state.whiteAccuracy.toInt()}%, чёрных: ${state.blackAccuracy.toInt()}%. " +
-            "Подведи короткий итог в своём характере."
-
-        requestCoachComment(
+        _ui.update { it.copy(gameResult = result, gameTermination = termination, isBotThinking = false) }
+        enqueueCoachComment(
+            sessionId = sessionId,
             eventType = eventTag,
             phase = "endgame",
             ecoCode = "",
-            factSummary = fact,
+            factSummary = "Партия окончена: $result ($termination). Точность белых ${state.whiteAccuracy.toInt()}%, чёрных ${state.blackAccuracy.toInt()}%. Подведи короткий итог.",
             attachToMoveIndex = attachMoveIndex
         )
         persistCurrentGame()
         refreshHistory()
     }
 
-    private fun requestCoachComment(
+    private fun enqueueCoachComment(
+        sessionId: Long,
         eventType: String,
         phase: String,
         ecoCode: String,
         factSummary: String,
         attachToMoveIndex: Int?
     ) {
-        coachJob?.cancel()
-        coachJob = viewModelScope.launch {
-            _ui.update { it.copy(isCoachThinking = true) }
-            val state = _ui.value
-            val recent = state.moves.mapNotNull { it.coachText.takeIf(String::isNotBlank) }.takeLast(3)
-            val reply = coachClient.requestCommentary(
-                settings = state.settings,
-                coach = state.activeCoach,
-                eventType = eventType,
-                phase = phase,
-                ecoCode = ecoCode,
-                factSummary = factSummary,
-                recentDialogue = recent
-            )
-
-            _ui.update { current ->
-                val updatedMoves = if (attachToMoveIndex != null && attachToMoveIndex in current.moves.indices) {
-                    current.moves.toMutableList().apply {
-                        this[attachToMoveIndex] = this[attachToMoveIndex].copy(
-                            coachText = reply.text,
-                            coachSource = reply.source
-                        )
-                    }
-                } else {
-                    current.moves
-                }
-                current.copy(
-                    moves = updatedMoves,
-                    coachMessage = reply.text,
-                    coachSource = reply.source,
-                    isCoachThinking = false
+        viewModelScope.launch {
+            coachMutex.withLock {
+                if (sessionId != gameSessionId) return@withLock
+                val state = _ui.value
+                val recent = state.moves.mapNotNull { it.coachText.takeIf(String::isNotBlank) }.takeLast(3)
+                val reply = coachClient.requestCommentary(
+                    settings = state.settings,
+                    coach = state.activeCoach,
+                    eventType = eventType,
+                    phase = phase,
+                    ecoCode = ecoCode,
+                    factSummary = factSummary,
+                    recentDialogue = recent
                 )
-            }
+                if (sessionId != gameSessionId) return@withLock
 
-            if (attachToMoveIndex != null) {
-                persistCurrentGame()
+                _ui.update { current ->
+                    val updatedMoves = if (attachToMoveIndex != null && attachToMoveIndex in current.moves.indices) {
+                        current.moves.toMutableList().apply {
+                            this[attachToMoveIndex] = this[attachToMoveIndex].copy(
+                                coachText = reply.text,
+                                coachSource = reply.source
+                            )
+                        }
+                    } else current.moves
+                    current.copy(
+                        moves = updatedMoves,
+                        coachMessage = reply.text,
+                        coachSource = reply.source
+                    )
+                }
+
+                if (attachToMoveIndex != null) persistCurrentGame()
+                refreshCacheCount()
             }
-            refreshCacheCount()
         }
     }
 
@@ -907,7 +987,7 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
         val record = GameRecord(
             id = state.currentGameId,
             playerColor = if (state.playerSide == Side.WHITE) "W" else "B",
-            botElo = if (state.settings.botUnlimited) 0 else state.settings.botElo,
+            botElo = if (state.settings.botUnlimited || state.settings.botMode == "MAX") 0 else state.settings.botElo,
             coachId = state.activeCoach.id,
             coachName = state.activeCoach.name,
             result = state.gameResult,
@@ -926,8 +1006,6 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    // --- Журнал старых партий и разбор ---
-
     fun refreshHistory() {
         viewModelScope.launch {
             val list = withContext(Dispatchers.IO) { db.getAllGamesSummary() }
@@ -939,19 +1017,14 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val full = withContext(Dispatchers.IO) { db.getGameWithMoves(gameId) } ?: return@launch
             _ui.update {
-                it.copy(
-                    reviewGame = full,
-                    reviewPlyIndex = full.moves.lastIndex,
-                    screen = AppScreen.REVIEW
-                )
+                it.copy(reviewGame = full, reviewPlyIndex = full.moves.lastIndex, screen = AppScreen.REVIEW)
             }
         }
     }
 
     fun setReviewPly(index: Int) {
         val game = _ui.value.reviewGame ?: return
-        val clamped = index.coerceIn(-1, game.moves.lastIndex)
-        _ui.update { it.copy(reviewPlyIndex = clamped) }
+        _ui.update { it.copy(reviewPlyIndex = index.coerceIn(-1, game.moves.lastIndex)) }
     }
 
     fun deleteSavedGame(gameId: Long) {
@@ -969,29 +1042,22 @@ class ChessViewModel(application: Application) : AndroidViewModel(application) {
         return db.exportGameToJson(g)
     }
 
-    // --- Вспомогательные ---
-
     private fun isGameOver(b: Board): Boolean = b.isMated || b.isDraw
 
-    private fun detectGameEnd(b: Board): Pair<String, String>? {
-        return when {
-            b.isMated -> {
-                val winner = if (b.sideToMove == Side.WHITE) "0-1" else "1-0"
-                winner to "Мат"
-            }
-            b.isStaleMate -> "1/2-1/2" to "Пат"
-            b.isInsufficientMaterial -> "1/2-1/2" to "Недостаточно материала"
-            b.isRepetition -> "1/2-1/2" to "Троекратное повторение"
-            b.isDraw -> "1/2-1/2" to "Ничья"
-            else -> null
-        }
+    private fun detectGameEnd(b: Board): Pair<String, String>? = when {
+        b.isMated -> (if (b.sideToMove == Side.WHITE) "0-1" else "1-0") to "Мат"
+        b.isStaleMate -> "1/2-1/2" to "Пат"
+        b.isInsufficientMaterial -> "1/2-1/2" to "Недостаточно материала"
+        b.isRepetition -> "1/2-1/2" to "Троекратное повторение"
+        b.isDraw -> "1/2-1/2" to "Ничья"
+        else -> null
     }
 
     private fun computeAccuracies(moves: List<MoveRecord>): Pair<Double, Double> {
-        val w = moves.filter { it.side == "W" }
-        val b = moves.filter { it.side == "B" }
-        val wAvg = if (w.isEmpty()) 0.0 else w.map { it.accuracy }.average()
-        val bAvg = if (b.isEmpty()) 0.0 else b.map { it.accuracy }.average()
+        val w = moves.filter { it.side == "W" && it.moveClass !in listOf(MoveClass.BOOK, MoveClass.FORCED) }
+        val b = moves.filter { it.side == "B" && it.moveClass !in listOf(MoveClass.BOOK, MoveClass.FORCED) }
+        val wAvg = if (w.isEmpty()) 100.0 else MoveAnalyzer.computeGameAccuracy(w.map { it.accuracy })
+        val bAvg = if (b.isEmpty()) 100.0 else MoveAnalyzer.computeGameAccuracy(b.map { it.accuracy })
         return wAvg to bAvg
     }
 

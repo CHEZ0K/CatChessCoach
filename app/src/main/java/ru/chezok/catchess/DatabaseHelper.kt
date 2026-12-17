@@ -16,15 +16,38 @@ class SettingsStore(context: Context) {
         showThreatArrows = prefs.getBoolean("showThreatArrows", false),
         showEvalBar = prefs.getBoolean("showEvalBar", true),
         showMoveComments = prefs.getBoolean("showMoveComments", true),
+        botMode = prefs.getString("botMode", "HUMANIZED") ?: "HUMANIZED",
         botElo = prefs.getInt("botElo", 1200),
         botUnlimited = prefs.getBoolean("botUnlimited", false),
+        botSkillLevel = prefs.getInt("botSkillLevel", 6),
+        botDepth = prefs.getInt("botDepth", 10),
+        botMoveTimeMs = prefs.getInt("botMoveTimeMs", 900),
+        botBookMaxPly = prefs.getInt("botBookMaxPly", 8),
+        botHumanNoise = prefs.getFloat("botHumanNoise", 1.0f),
         playerSide = prefs.getString("playerSide", "WHITE") ?: "WHITE",
         engineThreads = prefs.getInt("engineThreads", 4),
         engineHashMb = prefs.getInt("engineHashMb", 256),
-        analysisDepth = prefs.getInt("analysisDepth", 12),
+        analysisDepth = prefs.getInt("analysisDepth", 13),
+        analysisMoveTimeMs = prefs.getInt("analysisMoveTimeMs", 1200),
+        analysisMultiPv = prefs.getInt("analysisMultiPv", 2),
+        deterministicAnalysis = prefs.getBoolean("deterministicAnalysis", true),
+        computeThreats = prefs.getBoolean("computeThreats", true),
+        moveOverheadMs = prefs.getInt("moveOverheadMs", 30),
+        slowMover = prefs.getInt("slowMover", 100),
+        ponderEnabled = prefs.getBoolean("ponderEnabled", false),
+        showWdl = prefs.getBoolean("showWdl", true),
+        syzygyPath = prefs.getString("syzygyPath", "") ?: "",
+        syzygyProbeDepth = prefs.getInt("syzygyProbeDepth", 1),
+        syzygyProbeLimit = prefs.getInt("syzygyProbeLimit", 5),
+        customUciCommands = prefs.getString("customUciCommands", "") ?: "",
         boardTheme = prefs.getString("boardTheme", "GLASS") ?: "GLASS",
+        useExternalSkin = prefs.getBoolean("useExternalSkin", true),
+        skinPieceCropSquare = prefs.getBoolean("skinPieceCropSquare", true),
+        coordLightHex = prefs.getString("coordLightHex", "#B9B9B9") ?: "#B9B9B9",
+        coordDarkHex = prefs.getString("coordDarkHex", "#636363") ?: "#636363",
+        highlightHex = prefs.getString("highlightHex", "#6D90A6") ?: "#6D90A6",
         backgroundUri = prefs.getString("backgroundUri", null),
-        backgroundDim = prefs.getFloat("backgroundDim", 0.45f),
+        backgroundDim = prefs.getFloat("backgroundDim", 0.25f),
         activeCoachId = prefs.getLong("activeCoachId", 1L),
         apiKey = prefs.getString("apiKey", "") ?: "",
         apiEndpoint = prefs.getString(
@@ -41,13 +64,36 @@ class SettingsStore(context: Context) {
             .putBoolean("showThreatArrows", s.showThreatArrows)
             .putBoolean("showEvalBar", s.showEvalBar)
             .putBoolean("showMoveComments", s.showMoveComments)
+            .putString("botMode", s.botMode)
             .putInt("botElo", s.botElo)
             .putBoolean("botUnlimited", s.botUnlimited)
+            .putInt("botSkillLevel", s.botSkillLevel)
+            .putInt("botDepth", s.botDepth)
+            .putInt("botMoveTimeMs", s.botMoveTimeMs)
+            .putInt("botBookMaxPly", s.botBookMaxPly)
+            .putFloat("botHumanNoise", s.botHumanNoise)
             .putString("playerSide", s.playerSide)
             .putInt("engineThreads", s.engineThreads)
             .putInt("engineHashMb", s.engineHashMb)
             .putInt("analysisDepth", s.analysisDepth)
+            .putInt("analysisMoveTimeMs", s.analysisMoveTimeMs)
+            .putInt("analysisMultiPv", s.analysisMultiPv)
+            .putBoolean("deterministicAnalysis", s.deterministicAnalysis)
+            .putBoolean("computeThreats", s.computeThreats)
+            .putInt("moveOverheadMs", s.moveOverheadMs)
+            .putInt("slowMover", s.slowMover)
+            .putBoolean("ponderEnabled", s.ponderEnabled)
+            .putBoolean("showWdl", s.showWdl)
+            .putString("syzygyPath", s.syzygyPath)
+            .putInt("syzygyProbeDepth", s.syzygyProbeDepth)
+            .putInt("syzygyProbeLimit", s.syzygyProbeLimit)
+            .putString("customUciCommands", s.customUciCommands)
             .putString("boardTheme", s.boardTheme)
+            .putBoolean("useExternalSkin", s.useExternalSkin)
+            .putBoolean("skinPieceCropSquare", s.skinPieceCropSquare)
+            .putString("coordLightHex", s.coordLightHex)
+            .putString("coordDarkHex", s.coordDarkHex)
+            .putString("highlightHex", s.highlightHex)
             .putString("backgroundUri", s.backgroundUri)
             .putFloat("backgroundDim", s.backgroundDim)
             .putLong("activeCoachId", s.activeCoachId)
@@ -58,7 +104,7 @@ class SettingsStore(context: Context) {
     }
 }
 
-class DatabaseHelper(context: Context) : SQLiteOpenHelper(context, "catchess.db", null, 1) {
+class DatabaseHelper(context: Context) : SQLiteOpenHelper(context, "catchess.db", null, 2) {
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
@@ -72,7 +118,6 @@ class DatabaseHelper(context: Context) : SQLiteOpenHelper(context, "catchess.db"
             )
             """.trimIndent()
         )
-
         db.execSQL(
             """
             CREATE TABLE phrase_cache (
@@ -88,7 +133,6 @@ class DatabaseHelper(context: Context) : SQLiteOpenHelper(context, "catchess.db"
             )
             """.trimIndent()
         )
-
         db.execSQL(
             """
             CREATE TABLE games (
@@ -109,7 +153,6 @@ class DatabaseHelper(context: Context) : SQLiteOpenHelper(context, "catchess.db"
             )
             """.trimIndent()
         )
-
         db.execSQL(
             """
             CREATE TABLE game_moves (
@@ -138,15 +181,16 @@ class DatabaseHelper(context: Context) : SQLiteOpenHelper(context, "catchess.db"
                 coach_text TEXT NOT NULL DEFAULT '',
                 coach_source TEXT NOT NULL DEFAULT 'NONE',
                 coach_id INTEGER NOT NULL DEFAULT 1,
-                depth INTEGER NOT NULL DEFAULT 0
+                depth INTEGER NOT NULL DEFAULT 0,
+                wdl TEXT NOT NULL DEFAULT '',
+                pv2_diff_win REAL NOT NULL DEFAULT 0,
+                see_sac INTEGER NOT NULL DEFAULT 0
             )
             """.trimIndent()
         )
-
         db.execSQL("CREATE INDEX idx_moves_game ON game_moves(game_id, ply)")
         db.execSQL("CREATE INDEX idx_cache_lookup ON phrase_cache(coach_id, event_type, phase)")
 
-        // Из коробки только котик Миттенс
         val catValues = ContentValues().apply {
             put("name", DefaultCoachData.CAT_NAME)
             put("system_prompt", DefaultCoachData.CAT_SYSTEM_PROMPT)
@@ -157,10 +201,12 @@ class DatabaseHelper(context: Context) : SQLiteOpenHelper(context, "catchess.db"
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        // v1
+        if (oldVersion < 2) {
+            runCatching { db.execSQL("ALTER TABLE game_moves ADD COLUMN wdl TEXT NOT NULL DEFAULT ''") }
+            runCatching { db.execSQL("ALTER TABLE game_moves ADD COLUMN pv2_diff_win REAL NOT NULL DEFAULT 0") }
+            runCatching { db.execSQL("ALTER TABLE game_moves ADD COLUMN see_sac INTEGER NOT NULL DEFAULT 0") }
+        }
     }
-
-    // --- Тренеры ---
 
     fun getAllCoaches(): List<CoachProfile> {
         val list = mutableListOf<CoachProfile>()
@@ -180,9 +226,8 @@ class DatabaseHelper(context: Context) : SQLiteOpenHelper(context, "catchess.db"
         return list
     }
 
-    fun getCoachById(id: Long): CoachProfile {
-        return getAllCoaches().firstOrNull { it.id == id } ?: getAllCoaches().first()
-    }
+    fun getCoachById(id: Long): CoachProfile =
+        getAllCoaches().firstOrNull { it.id == id } ?: getAllCoaches().first()
 
     fun saveCoach(coach: CoachProfile): Long {
         val cv = ContentValues().apply {
@@ -200,20 +245,12 @@ class DatabaseHelper(context: Context) : SQLiteOpenHelper(context, "catchess.db"
     }
 
     fun deleteCoach(id: Long) {
-        if (id == 1L) return // Дефолтного котика не удаляем
+        if (id == 1L) return
         writableDatabase.delete("coaches", "id = ?", arrayOf(id.toString()))
         writableDatabase.delete("phrase_cache", "coach_id = ?", arrayOf(id.toString()))
     }
 
-    // --- Кэш фраз LLM ---
-
-    fun savePhraseToCache(
-        coachId: Long,
-        eventType: String,
-        phase: String,
-        ecoCode: String,
-        text: String
-    ) {
+    fun savePhraseToCache(coachId: Long, eventType: String, phase: String, ecoCode: String, text: String) {
         val clean = text.trim()
         if (clean.length < 4) return
         val cv = ContentValues().apply {
@@ -228,45 +265,23 @@ class DatabaseHelper(context: Context) : SQLiteOpenHelper(context, "catchess.db"
         writableDatabase.insertWithOnConflict("phrase_cache", null, cv, SQLiteDatabase.CONFLICT_IGNORE)
     }
 
-    fun pickCachedPhrase(
-        coachId: Long,
-        eventType: String,
-        phase: String,
-        ecoCode: String,
-        recentTexts: List<String>
-    ): String? {
+    fun pickCachedPhrase(coachId: Long, eventType: String, phase: String, ecoCode: String, recentTexts: List<String>): String? {
         fun queryCandidates(where: String, args: Array<String>): List<Pair<Long, String>> {
             val res = mutableListOf<Pair<Long, String>>()
             readableDatabase.rawQuery(
                 "SELECT id, text FROM phrase_cache WHERE $where ORDER BY last_used_at ASC, RANDOM() LIMIT 15",
                 args
             ).use { c ->
-                while (c.moveToNext()) {
-                    res.add(c.getLong(0) to c.getString(1))
-                }
+                while (c.moveToNext()) res.add(c.getLong(0) to c.getString(1))
             }
             return res
         }
 
         val pools = mutableListOf<List<Pair<Long, String>>>()
-        if (ecoCode.isNotBlank()) {
-            pools.add(queryCandidates("coach_id = ? AND eco_code = ?", arrayOf(coachId.toString(), ecoCode)))
-        }
-        pools.add(
-            queryCandidates(
-                "coach_id = ? AND event_type = ? AND phase = ?",
-                arrayOf(coachId.toString(), eventType, phase)
-            )
-        )
-        pools.add(
-            queryCandidates(
-                "coach_id = ? AND event_type = ?",
-                arrayOf(coachId.toString(), eventType)
-            )
-        )
-        pools.add(
-            queryCandidates("coach_id = ?", arrayOf(coachId.toString()))
-        )
+        if (ecoCode.isNotBlank()) pools.add(queryCandidates("coach_id = ? AND eco_code = ?", arrayOf(coachId.toString(), ecoCode)))
+        pools.add(queryCandidates("coach_id = ? AND event_type = ? AND phase = ?", arrayOf(coachId.toString(), eventType, phase)))
+        pools.add(queryCandidates("coach_id = ? AND event_type = ?", arrayOf(coachId.toString(), eventType)))
+        pools.add(queryCandidates("coach_id = ?", arrayOf(coachId.toString())))
 
         for (pool in pools) {
             if (pool.isEmpty()) continue
@@ -279,14 +294,8 @@ class DatabaseHelper(context: Context) : SQLiteOpenHelper(context, "catchess.db"
     }
 
     fun getCacheCount(coachId: Long? = null): Int {
-        val sql = if (coachId != null) {
-            "SELECT COUNT(*) FROM phrase_cache WHERE coach_id = $coachId"
-        } else {
-            "SELECT COUNT(*) FROM phrase_cache"
-        }
-        readableDatabase.rawQuery(sql, null).use { c ->
-            return if (c.moveToFirst()) c.getInt(0) else 0
-        }
+        val sql = if (coachId != null) "SELECT COUNT(*) FROM phrase_cache WHERE coach_id = $coachId" else "SELECT COUNT(*) FROM phrase_cache"
+        readableDatabase.rawQuery(sql, null).use { c -> return if (c.moveToFirst()) c.getInt(0) else 0 }
     }
 
     fun getAllCachedPhrases(coachId: Long? = null): List<CachedPhrase> {
@@ -317,25 +326,20 @@ class DatabaseHelper(context: Context) : SQLiteOpenHelper(context, "catchess.db"
     }
 
     fun clearPhraseCache(coachId: Long? = null) {
-        if (coachId != null) {
-            writableDatabase.delete("phrase_cache", "coach_id = ?", arrayOf(coachId.toString()))
-        } else {
-            writableDatabase.delete("phrase_cache", null, null)
-        }
+        if (coachId != null) writableDatabase.delete("phrase_cache", "coach_id = ?", arrayOf(coachId.toString()))
+        else writableDatabase.delete("phrase_cache", null, null)
     }
 
     fun exportCacheToJson(): String {
         val arr = JSONArray()
         getAllCachedPhrases().forEach { p ->
-            arr.put(
-                JSONObject().apply {
-                    put("coachId", p.coachId)
-                    put("eventType", p.eventType)
-                    put("phase", p.phase)
-                    put("ecoCode", p.ecoCode)
-                    put("text", p.text)
-                }
-            )
+            arr.put(JSONObject().apply {
+                put("coachId", p.coachId)
+                put("eventType", p.eventType)
+                put("phase", p.phase)
+                put("ecoCode", p.ecoCode)
+                put("text", p.text)
+            })
         }
         return arr.toString(2)
     }
@@ -356,8 +360,6 @@ class DatabaseHelper(context: Context) : SQLiteOpenHelper(context, "catchess.db"
         }
         return imported
     }
-
-    // --- Журнал партий ---
 
     fun createGame(game: GameRecord): Long {
         val cv = ContentValues().apply {
@@ -427,10 +429,12 @@ class DatabaseHelper(context: Context) : SQLiteOpenHelper(context, "catchess.db"
                     put("coach_source", m.coachSource)
                     put("coach_id", m.coachId)
                     put("depth", m.depth)
+                    put("wdl", m.wdl)
+                    put("pv2_diff_win", m.pv2DiffWin)
+                    put("see_sac", m.seeSac)
                 }
                 db.insert("game_moves", null, mcv)
             }
-
             db.setTransactionSuccessful()
             return gameId
         } finally {
@@ -445,9 +449,7 @@ class DatabaseHelper(context: Context) : SQLiteOpenHelper(context, "catchess.db"
             SELECT id, created_at, player_color, bot_elo, coach_id, coach_name,
                    result, termination, opening_eco, opening_name,
                    white_accuracy, black_accuracy, pgn, moves_count
-            FROM games
-            WHERE moves_count > 0
-            ORDER BY created_at DESC
+            FROM games WHERE moves_count > 0 ORDER BY created_at DESC
             """.trimIndent(),
             null
         ).use { c ->
@@ -484,10 +486,9 @@ class DatabaseHelper(context: Context) : SQLiteOpenHelper(context, "catchess.db"
                    eval_cp_before, mate_before, eval_cp_after, mate_after,
                    win_prob_before, win_prob_after, accuracy, move_class,
                    best_move_uci, best_move_san, threat_move_uci, threat_move_san,
-                   opening_eco, opening_name, coach_text, coach_source, coach_id, depth
-            FROM game_moves
-            WHERE game_id = ?
-            ORDER BY ply ASC
+                   opening_eco, opening_name, coach_text, coach_source, coach_id, depth,
+                   wdl, pv2_diff_win, see_sac
+            FROM game_moves WHERE game_id = ? ORDER BY ply ASC
             """.trimIndent(),
             arrayOf(gameId.toString())
         ).use { c ->
@@ -519,7 +520,10 @@ class DatabaseHelper(context: Context) : SQLiteOpenHelper(context, "catchess.db"
                         coachText = c.getString(22),
                         coachSource = c.getString(23),
                         coachId = c.getLong(24),
-                        depth = c.getInt(25)
+                        depth = c.getInt(25),
+                        wdl = if (c.isNull(26)) "" else c.getString(26),
+                        pv2DiffWin = if (c.isNull(27)) 0.0 else c.getDouble(27),
+                        seeSac = if (c.isNull(28)) 0 else c.getInt(28)
                     )
                 )
             }
@@ -548,21 +552,23 @@ class DatabaseHelper(context: Context) : SQLiteOpenHelper(context, "catchess.db"
             put("pgn", game.pgn)
             val arr = JSONArray()
             game.moves.forEach { m ->
-                arr.put(
-                    JSONObject().apply {
-                        put("ply", m.ply)
-                        put("side", m.side)
-                        put("san", m.san)
-                        put("uci", m.uci)
-                        put("moveClass", m.moveClass.code)
-                        put("evalAfter", MoveAnalyzer.formatEval(m.evalCpAfter, m.mateAfter))
-                        put("accuracy", m.accuracy)
-                        put("bestMove", m.bestMoveSan)
-                        put("threat", m.threatMoveSan)
-                        put("coachText", m.coachText)
-                        put("coachSource", m.coachSource)
-                    }
-                )
+                arr.put(JSONObject().apply {
+                    put("ply", m.ply)
+                    put("side", m.side)
+                    put("san", m.san)
+                    put("uci", m.uci)
+                    put("moveClass", m.moveClass.code)
+                    put("evalAfter", MoveAnalyzer.formatEval(m.evalCpAfter, m.mateAfter))
+                    put("accuracy", m.accuracy)
+                    put("depth", m.depth)
+                    put("wdl", m.wdl)
+                    put("pv2GapWin", m.pv2DiffWin)
+                    put("seeSac", m.seeSac)
+                    put("bestMove", m.bestMoveSan)
+                    put("threat", m.threatMoveSan)
+                    put("coachText", m.coachText)
+                    put("coachSource", m.coachSource)
+                })
             }
             put("moves", arr)
         }

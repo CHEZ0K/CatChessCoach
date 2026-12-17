@@ -12,7 +12,18 @@ import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.exp
 
+data class ClassificationResult(
+    val moveClass: MoveClass,
+    val pv2DiffWin: Double,
+    val seeSac: Int
+)
+
 object MoveAnalyzer {
+
+    fun normalizeFen(fen: String): String {
+        val parts = fen.trim().split(" ")
+        return if (parts.size >= 4) parts.subList(0, 4).joinToString(" ") else fen.trim()
+    }
 
     fun cpToWinPercentWhite(cpWhite: Int, mateWhite: Int?): Double {
         if (mateWhite != null) {
@@ -28,10 +39,29 @@ object MoveAnalyzer {
         return if (side == "W") whitePct else (100.0 - whitePct)
     }
 
+    fun winPercentForClassification(cpWhite: Int, mateWhite: Int?, side: String): Double {
+        if (mateWhite != null) {
+            val isWhiteMate = mateWhite > 0
+            val sideWinning = (side == "W" && isWhiteMate) || (side == "B" && !isWhiteMate)
+            val dist = abs(mateWhite).coerceIn(1, 30)
+            return if (sideWinning) 100.0 - dist * 0.05 else dist * 0.05
+        }
+        return winPercentForSide(cpWhite, null, side)
+    }
+
     fun moveAccuracy(winBeforeMover: Double, winAfterMover: Double): Double {
         val loss = (winBeforeMover - winAfterMover).coerceAtLeast(0.0)
         val acc = 103.1668 * exp(-0.04354 * loss) - 3.1669
         return acc.coerceIn(0.0, 100.0)
+    }
+
+    /** Точность партии (среднее между арифметическим и гармоническим — ближе к Lichess) */
+    fun computeGameAccuracy(accuracies: List<Double>): Double {
+        if (accuracies.isEmpty()) return 0.0
+        val safe = accuracies.map { it.coerceIn(1.0, 100.0) }
+        val arith = safe.average()
+        val harm = safe.size / safe.sumOf { 1.0 / it }
+        return ((arith + harm) / 2.0).coerceIn(0.0, 100.0)
     }
 
     fun formatEval(cpWhite: Int, mateWhite: Int?): String {
@@ -41,6 +71,12 @@ object MoveAnalyzer {
         val pawns = cpWhite / 100.0
         val sign = if (pawns >= 0) "+" else ""
         return String.format(Locale.US, "%s%.2f", sign, pawns)
+    }
+
+    fun formatEvalForSide(cpWhite: Int, mateWhite: Int?, perspectiveSide: String): String {
+        val cp = if (perspectiveSide == "W") cpWhite else -cpWhite
+        val mate = mateWhite?.let { if (perspectiveSide == "W") it else -it }
+        return formatEval(cp, mate)
     }
 
     fun detectPhase(fen: String, ply: Int): String {
@@ -58,78 +94,178 @@ object MoveAnalyzer {
         return if (material <= 24) "endgame" else "middlegame"
     }
 
-    fun materialBalanceForSide(board: Board, side: Side): Int {
+    fun pieceValue(type: PieceType): Int = when (type) {
+        PieceType.PAWN -> 1
+        PieceType.KNIGHT, PieceType.BISHOP -> 3
+        PieceType.ROOK -> 5
+        PieceType.QUEEN -> 9
+        PieceType.KING -> 100
+        else -> 0
+    }
+
+    fun materialForSide(board: Board, side: Side): Int {
         var total = 0
         for (sq in Square.entries) {
             if (sq == Square.NONE) continue
             val p = board.getPiece(sq)
-            if (p == Piece.NONE || p.pieceSide != side) continue
+            if (p == Piece.NONE || p.pieceSide != side || p.pieceType == PieceType.KING) continue
             total += pieceValue(p.pieceType)
         }
         return total
     }
 
-    private fun pieceValue(type: PieceType): Int = when (type) {
-        PieceType.PAWN -> 1
-        PieceType.KNIGHT, PieceType.BISHOP -> 3
-        PieceType.ROOK -> 5
-        PieceType.QUEEN -> 9
-        else -> 0
+    /**
+     * Static Exchange Evaluation (SEE) поверх легальных ходов chesslib:
+     * считает чистый материальный выигрыш ходящей стороны при оптимальных взятиях на targetSq.
+     */
+    fun seeGain(board: Board, targetSq: Square, depth: Int = 6): Int {
+        if (depth <= 0 || targetSq == Square.NONE) return 0
+        val targetPiece = board.getPiece(targetSq)
+        if (targetPiece == Piece.NONE || targetPiece.pieceType == PieceType.KING) return 0
+
+        val captures = try {
+            board.legalMoves().filter { it.to == targetSq }
+        } catch (_: Exception) {
+            return 0
+        }
+        if (captures.isEmpty()) return 0
+
+        val lva = captures.minByOrNull { pieceValue(board.getPiece(it.from).pieceType) } ?: return 0
+        val gain = pieceValue(targetPiece.pieceType)
+
+        val promoBonus = if (lva.promotion != Piece.NONE) {
+            pieceValue(lva.promotion.pieceType) - 1
+        } else 0
+
+        val next = board.clone()
+        return try {
+            next.doMove(lva)
+            val replyGain = seeGain(next, targetSq, depth - 1)
+            (gain + promoBonus - replyGain).coerceAtLeast(0)
+        } catch (_: Exception) {
+            0
+        }
     }
 
-    fun classifyMove(
+    /** Вычисляет SEE на клетке с точки зрения соперника на произвольной доске */
+    private fun opponentSeeOnSquareIfTheirTurn(board: Board, targetSq: Square): Int {
+        val parts = board.fen.split(" ").toMutableList()
+        if (parts.size < 4) return 0
+        parts[1] = if (parts[1] == "w") "b" else "w"
+        parts[3] = "-"
+        val flipped = Board()
+        return try {
+            flipped.loadFromFen(parts.joinToString(" "))
+            if (flipped.isKingAttacked) 0 else seeGain(flipped, targetSq)
+        } catch (_: Exception) {
+            0
+        }
+    }
+
+    fun classifyMoveDetailed(
         isBook: Boolean,
         playedUci: String,
-        bestMoveUci: String,
-        winBeforeMover: Double,
-        winAfterMover: Double,
+        evalBefore: EngineEval,
+        evalAfter: EngineEval,
         boardBefore: Board,
         boardAfter: Board,
         moverSide: Side
-    ): MoveClass {
-        if (isBook) return MoveClass.BOOK
+    ): ClassificationResult {
+        val sideStr = if (moverSide == Side.WHITE) "W" else "B"
+        val bestUci = evalBefore.bestMoveUci
+        val winBefore = winPercentForClassification(evalBefore.scoreCpWhite, evalBefore.mateWhite, sideStr)
+        val winAfter = winPercentForClassification(evalAfter.scoreCpWhite, evalAfter.mateWhite, sideStr)
+        val loss = (winBefore - winAfter).coerceAtLeast(0.0)
 
-        val loss = (winBeforeMover - winAfterMover).coerceAtLeast(0.0)
-        val isBest = playedUci.equals(bestMoveUci, ignoreCase = true)
+        val secondLine = evalBefore.secondLine
+        val pv2DiffWin = if (secondLine != null) {
+            val pv1Win = winPercentForClassification(evalBefore.scoreCpWhite, evalBefore.mateWhite, sideStr)
+            val pv2Win = winPercentForClassification(secondLine.cpWhite, secondLine.mateWhite, sideStr)
+            (pv1Win - pv2Win).coerceAtLeast(0.0)
+        } else 0.0
 
-        // Проверка на Бриллиант (сильная жертва материала без потери перевеса)
-        val matDiffBefore = materialBalanceForSide(boardBefore, moverSide) -
-            materialBalanceForSide(boardBefore, moverSide.flip())
-        val matDiffAfter = materialBalanceForSide(boardAfter, moverSide) -
-            materialBalanceForSide(boardAfter, moverSide.flip())
+        val legalCount = try { boardBefore.legalMoves().size } catch (_: Exception) { 2 }
 
-        val destSquare = try {
-            Square.valueOf(playedUci.substring(2, 4).uppercase())
-        } catch (_: Exception) {
-            Square.NONE
+        if (isBook && loss <= 5.5) {
+            return ClassificationResult(MoveClass.BOOK, pv2DiffWin, 0)
         }
-        val movedPiece = if (destSquare != Square.NONE) boardAfter.getPiece(destSquare) else Piece.NONE
-        val isSacrificeSquare = destSquare != Square.NONE &&
-            pieceValue(movedPiece.pieceType) >= 3 &&
-            boardAfter.isSquareAttackedBy(listOf(destSquare), moverSide.flip()) &&
-            matDiffAfter <= matDiffBefore
-
-        if (isSacrificeSquare && loss <= 1.8 && winBeforeMover in 28.0..86.0 && winAfterMover >= 50.0) {
-            return MoveClass.BRILLIANT
+        if (legalCount <= 1) {
+            return ClassificationResult(MoveClass.FORCED, pv2DiffWin, 0)
         }
 
-        // Отличный (Great) — единственный спасительный или переломный ход
-        if (isBest && winBeforeMover in 35.0..70.0 && winAfterMover - winBeforeMover >= 6.0) {
-            return MoveClass.GREAT
+        val isBest = bestUci.isNotBlank() && playedUci.equals(bestUci, ignoreCase = true)
+
+        // Расчёт реальной жертвы через SEE
+        val destSq = runCatching { Square.valueOf(playedUci.substring(2, 4).uppercase()) }.getOrDefault(Square.NONE)
+        val movedPieceAfter = if (destSq != Square.NONE) boardAfter.getPiece(destSq) else Piece.NONE
+
+        val matDiffBefore = materialForSide(boardBefore, moverSide) - materialForSide(boardBefore, moverSide.flip())
+        val matDiffAfter = materialForSide(boardAfter, moverSide) - materialForSide(boardAfter, moverSide.flip())
+        val capturedImmediate = matDiffAfter - matDiffBefore
+
+        // 1) Прямая жертва фигуры на клетке назначения
+        val oppSeeAtDest = if (destSq != Square.NONE) seeGain(boardAfter, destSq) else 0
+        val netDestSac = (matDiffAfter - oppSeeAtDest) - matDiffBefore
+
+        // 2) Косвенная жертва (оставление другой своей фигуры >= 3 под чистым боем)
+        var worstOtherNewSac = 0
+        if (netDestSac > -2 && (isBest || loss <= 1.2) && winBefore in 25.0..82.0) {
+            for (sq in Square.entries) {
+                if (sq == Square.NONE || sq == destSq) continue
+                val pAfter = boardAfter.getPiece(sq)
+                if (pAfter == Piece.NONE || pAfter.pieceSide != moverSide) continue
+                if (pieceValue(pAfter.pieceType) < 3) continue
+                val gainAfter = seeGain(boardAfter, sq)
+                if (gainAfter >= 3) {
+                    val gainBefore = if (boardBefore.getPiece(sq) == pAfter) {
+                        opponentSeeOnSquareIfTheirTurn(boardBefore, sq)
+                    } else 0
+                    val extraHanging = gainAfter - gainBefore
+                    if (extraHanging >= 2) {
+                        worstOtherNewSac = maxOf(worstOtherNewSac, extraHanging)
+                    }
+                }
+            }
         }
 
-        if (isBest || loss <= 0.9) return MoveClass.BEST
-        if (loss <= 2.5) return MoveClass.EXCELLENT
-        if (loss <= 5.5) return MoveClass.GOOD
+        val seeSacDelta = if (netDestSac <= -2) netDestSac else -worstOtherNewSac
+        val isRealPieceSac = (netDestSac <= -2 && pieceValue(movedPieceAfter.pieceType) >= 3) ||
+            (worstOtherNewSac >= 2)
 
-        // Упущенный шанс (Miss) — была явная победа, упустил, но ещё не проиграл
-        if (winBeforeMover >= 76.0 && loss >= 16.0 && winAfterMover >= 45.0) {
-            return MoveClass.MISS
+        // Бриллиантовый: ТОЛЬКО реальная жертва (SEE <= -2), топовый ход, не в уже выигранной/проигранной позиции
+        if (isRealPieceSac &&
+            (isBest || loss <= 0.9) &&
+            capturedImmediate <= 1 &&
+            winBefore in 25.0..82.0 &&
+            winAfter >= 52.0 &&
+            !boardBefore.isKingAttacked
+        ) {
+            return ClassificationResult(MoveClass.BRILLIANT, pv2DiffWin, seeSacDelta)
         }
 
-        if (loss <= 11.0) return MoveClass.INACCURACY
-        if (loss <= 20.0) return MoveClass.MISTAKE
-        return MoveClass.BLUNDER
+        // Отличный (!): единственный сильный ход (большой отрыв PV1 от PV2)
+        if ((isBest || loss <= 1.2) && pv2DiffWin >= 12.0 && winAfter >= 40.0) {
+            return ClassificationResult(MoveClass.GREAT, pv2DiffWin, seeSacDelta)
+        }
+
+        if (isBest || loss <= 0.6) {
+            return ClassificationResult(MoveClass.BEST, pv2DiffWin, seeSacDelta)
+        }
+        if (loss <= 2.2) {
+            return ClassificationResult(MoveClass.EXCELLENT, pv2DiffWin, seeSacDelta)
+        }
+        if (loss <= 5.2) {
+            return ClassificationResult(MoveClass.GOOD, pv2DiffWin, seeSacDelta)
+        }
+
+        // Упущенный шанс (Miss): был явный выигрыш, но упустил его без падения в проигрыш
+        if (winBefore >= 75.0 && loss >= 15.0 && winAfter >= 45.0) {
+            return ClassificationResult(MoveClass.MISS, pv2DiffWin, seeSacDelta)
+        }
+
+        if (loss <= 10.5) return ClassificationResult(MoveClass.INACCURACY, pv2DiffWin, seeSacDelta)
+        if (loss <= 20.0) return ClassificationResult(MoveClass.MISTAKE, pv2DiffWin, seeSacDelta)
+        return ClassificationResult(MoveClass.BLUNDER, pv2DiffWin, seeSacDelta)
     }
 
     fun uciToMove(board: Board, uci: String): Move? {
@@ -149,8 +285,7 @@ object MoveAnalyzer {
             } else Piece.NONE
 
             val candidate = if (promo == Piece.NONE) Move(from, to) else Move(from, to, promo)
-            val legal = board.legalMoves()
-            legal.firstOrNull { it == candidate }
+            board.legalMoves().firstOrNull { it == candidate }
         } catch (_: Exception) {
             null
         }
@@ -173,16 +308,13 @@ object MoveAnalyzer {
         val target = boardBefore.getPiece(move.to)
         val fromStr = move.from.name.lowercase()
         val toStr = move.to.name.lowercase()
-
         val sb = StringBuilder()
 
-        // Рокировка
         if (piece.pieceType == PieceType.KING && abs(move.from.file.ordinal - move.to.file.ordinal) == 2) {
             sb.append(if (move.to.file.ordinal > move.from.file.ordinal) "O-O" else "O-O-O")
         } else {
             val isCapture = target != Piece.NONE ||
                 (piece.pieceType == PieceType.PAWN && move.from.file != move.to.file)
-
             val letter = when (piece.pieceType) {
                 PieceType.KING -> "K"
                 PieceType.QUEEN -> "Q"
@@ -191,14 +323,10 @@ object MoveAnalyzer {
                 PieceType.KNIGHT -> "N"
                 else -> ""
             }
-
             if (letter.isNotEmpty()) {
                 sb.append(letter)
-                // Разрешение неоднозначности
                 val others = boardBefore.legalMoves().filter { other ->
-                    other != move &&
-                        other.to == move.to &&
-                        boardBefore.getPiece(other.from) == piece
+                    other != move && other.to == move.to && boardBefore.getPiece(other.from) == piece
                 }
                 if (others.isNotEmpty()) {
                     val sameFile = others.any { it.from.file == move.from.file }
@@ -212,10 +340,8 @@ object MoveAnalyzer {
             } else if (isCapture) {
                 sb.append(fromStr[0])
             }
-
             if (isCapture) sb.append("x")
             sb.append(toStr)
-
             if (move.promotion != Piece.NONE) {
                 val promoChar = when (move.promotion.pieceType) {
                     PieceType.QUEEN -> "Q"
@@ -228,14 +354,12 @@ object MoveAnalyzer {
             }
         }
 
-        // Проверяем шах или мат на копии доски
         val after = boardBefore.clone()
         after.doMove(move)
         when {
             after.isMated -> sb.append("#")
             after.isKingAttacked -> sb.append("+")
         }
-
         return sb.toString()
     }
 
@@ -256,13 +380,10 @@ object MoveAnalyzer {
 
         val movesPart = StringBuilder()
         game.moves.forEachIndexed { idx, rec ->
-            if (idx % 2 == 0) {
-                movesPart.append("${idx / 2 + 1}. ")
-            }
+            if (idx % 2 == 0) movesPart.append("${idx / 2 + 1}. ")
             movesPart.append(rec.san)
             if (rec.coachText.isNotBlank()) {
-                val cleanComment = rec.coachText.replace("{", "(").replace("}", ")")
-                movesPart.append(" { [$cleanComment] }")
+                movesPart.append(" { ${rec.coachText.replace("{", "(").replace("}", ")")} }")
             }
             movesPart.append(" ")
         }

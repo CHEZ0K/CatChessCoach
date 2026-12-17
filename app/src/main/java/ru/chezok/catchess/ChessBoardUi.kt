@@ -1,6 +1,9 @@
 package ru.chezok.catchess
 
 import androidx.annotation.DrawableRes
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
@@ -12,7 +15,6 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -22,10 +24,13 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -33,6 +38,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -42,7 +48,6 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -56,6 +61,9 @@ import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlin.math.sin
+
+fun parseHexColor(hex: String, fallback: Color): Color =
+    runCatching { Color(android.graphics.Color.parseColor(hex.trim())) }.getOrDefault(fallback)
 
 @DrawableRes
 fun pieceDrawableRes(piece: Piece): Int = when (piece) {
@@ -78,7 +86,59 @@ fun boardColorsForTheme(theme: String): Pair<Color, Color> = when (theme) {
     "CLASSIC" -> Color(0xFFEEEED2) to Color(0xFF769656)
     "WOOD" -> Color(0xFFF0D9B5) to Color(0xFFB58863)
     "DARK" -> Color(0xFF566070) to Color(0xFF333A46)
-    else -> Color(0xBD9AA4B0) to Color(0xBF434952) // GLASS (как на скриншоте)
+    else -> Color(0x9EA2ABB8) to Color(0xB83C424C) // GLASS
+}
+
+@Composable
+fun ChessPieceGraphic(
+    piece: Piece,
+    skin: SkinBundle,
+    modifier: Modifier = Modifier
+) {
+    val bmp = skin.pieces[piece]
+    if (bmp != null) {
+        Image(
+            bitmap = bmp,
+            contentDescription = piece.name,
+            contentScale = ContentScale.Fit,
+            modifier = modifier
+        )
+    } else {
+        val resId = pieceDrawableRes(piece)
+        if (resId != 0) {
+            Image(
+                painter = painterResource(resId),
+                contentDescription = piece.name,
+                contentScale = ContentScale.Fit,
+                modifier = modifier
+            )
+        }
+    }
+}
+
+@Composable
+fun MoveBadgeGraphic(
+    moveClass: MoveClass,
+    skin: SkinBundle,
+    modifier: Modifier = Modifier
+) {
+    if (moveClass == MoveClass.NONE) return
+    val bmp = skin.badges[moveClass]
+    if (bmp != null) {
+        Image(
+            bitmap = bmp,
+            contentDescription = moveClass.titleRu,
+            contentScale = ContentScale.Fit,
+            modifier = modifier
+        )
+    } else if (moveClass.badgeRes != 0) {
+        Image(
+            painter = painterResource(moveClass.badgeRes),
+            contentDescription = moveClass.titleRu,
+            contentScale = ContentScale.Fit,
+            modifier = modifier
+        )
+    }
 }
 
 @Composable
@@ -101,61 +161,68 @@ fun HorizontalEvalBar(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(22.dp)
-            .clip(RoundedCornerShape(4.dp))
-            .background(Color(0xFF3D3B38))
-            .border(1.dp, Color(0x44FFFFFF), RoundedCornerShape(4.dp))
+            .height(20.dp)
+            .clip(RoundedCornerShape(3.dp))
+            .background(Color(0xFF393734))
     ) {
         Box(
             modifier = Modifier
                 .fillMaxHeight()
                 .fillMaxWidth(animatedFraction)
-                .background(Color(0xFFF2F2F2))
+                .background(Color(0xFFEDEDED))
         )
         Text(
             text = label,
             color = if (whiteAdvantage) Color(0xFF1A1A1A) else Color(0xFFF2F2F2),
-            fontSize = 12.sp,
+            fontSize = 11.sp,
             fontWeight = FontWeight.Bold,
             modifier = Modifier
                 .align(if (whiteAdvantage) Alignment.CenterStart else Alignment.CenterEnd)
-                .padding(horizontal = 8.dp)
+                .padding(horizontal = 7.dp)
         )
     }
 }
 
+/**
+ * ЖЁСТКО ЗАФИКСИРОВАННАЯ высота блока тренера (102.dp) и облачка (82.dp).
+ * Доска под ним никогда не сдвигается ни на пиксель.
+ * Нет текста "думает..." — новая фраза приходит плавным Crossfade.
+ */
 @Composable
 fun CoachBubbleBlock(
     coach: CoachProfile,
+    skin: SkinBundle,
     message: String,
-    isThinking: Boolean,
     source: String,
     modifier: Modifier = Modifier
 ) {
     Row(
         modifier = modifier
             .fillMaxWidth()
+            .height(102.dp)
             .padding(horizontal = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        // Аватар тренера (по умолчанию векторный котик)
         Box(
             modifier = Modifier
-                .size(76.dp)
+                .size(80.dp)
                 .clip(RoundedCornerShape(14.dp))
         ) {
             val customFile = coach.avatarUri?.let { File(it) }?.takeIf { it.exists() }
-            if (customFile != null) {
-                AsyncImage(
+            when {
+                customFile != null -> AsyncImage(
                     model = customFile,
                     contentDescription = coach.name,
                     contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .clip(RoundedCornerShape(14.dp))
+                    modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(14.dp))
                 )
-            } else {
-                Image(
+                coach.isDefault && skin.coachAvatar != null -> Image(
+                    bitmap = skin.coachAvatar,
+                    contentDescription = coach.name,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxSize()
+                )
+                else -> Image(
                     painter = painterResource(R.drawable.ic_coach_cat),
                     contentDescription = coach.name,
                     contentScale = ContentScale.Fit,
@@ -164,11 +231,10 @@ fun CoachBubbleBlock(
             }
         }
 
-        // Хвостик облачка
         Canvas(
             modifier = Modifier
-                .width(12.dp)
-                .height(22.dp)
+                .width(10.dp)
+                .height(20.dp)
         ) {
             val path = Path().apply {
                 moveTo(size.width, 0f)
@@ -179,24 +245,39 @@ fun CoachBubbleBlock(
             drawPath(path, Color.White)
         }
 
-        // Белое облачко реплики
         Box(
             modifier = Modifier
                 .weight(1f)
+                .height(82.dp)
                 .clip(RoundedCornerShape(14.dp))
                 .background(Color.White)
-                .padding(horizontal = 12.dp, vertical = 10.dp)
+                .padding(horizontal = 12.dp, vertical = 9.dp)
         ) {
-            val displayText = if (isThinking) "${coach.name} думает..." else message
-            Text(
-                text = displayText,
-                color = Color(0xFF1A1C20),
-                fontSize = 14.sp,
-                lineHeight = 18.sp,
-                fontStyle = if (isThinking) FontStyle.Italic else FontStyle.Normal,
-                fontWeight = FontWeight.Medium
-            )
-            // Маленькая точка статуса источника (зелёная API / серая CACHE)
+            Crossfade(
+                targetState = message,
+                animationSpec = tween(durationMillis = 220),
+                label = "coachText",
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(end = 8.dp)
+                    .verticalScroll(rememberScrollState())
+            ) { currentText ->
+                val fontSize = when {
+                    currentText.length > 125 -> 12.sp
+                    currentText.length > 85 -> 13.sp
+                    else -> 14.sp
+                }
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) {
+                    Text(
+                        text = currentText,
+                        color = Color(0xFF1A1C20),
+                        fontSize = fontSize,
+                        lineHeight = (fontSize.value + 3.5f).sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+            }
+
             val dotColor = when (source) {
                 "API" -> Color(0xFF4CAF50)
                 "CACHE" -> Color(0xFF9E9E9E)
@@ -204,8 +285,8 @@ fun CoachBubbleBlock(
             }
             Box(
                 modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .size(7.dp)
+                    .align(Alignment.BottomEnd)
+                    .size(6.dp)
                     .clip(CircleShape)
                     .background(dotColor)
             )
@@ -218,12 +299,17 @@ fun ChessBoardView(
     fen: String,
     flipped: Boolean,
     theme: String,
+    skin: SkinBundle,
+    coordLightHex: String,
+    coordDarkHex: String,
+    highlightHex: String,
     interactive: Boolean,
     selectedSquare: Square?,
     legalTargets: Set<Square>,
     showLegalMoves: Boolean,
     lastMoveUci: String,
     moveBadge: MoveClass,
+    moveAnim: MoveAnimationState?,
     hintArrowUci: String,
     threatArrowUci: String,
     onSquareTap: (Square) -> Unit,
@@ -231,15 +317,17 @@ fun ChessBoardView(
     modifier: Modifier = Modifier
 ) {
     val board = remember(fen) {
-        Board().apply {
-            try {
-                loadFromFen(fen)
-            } catch (_: Exception) {
-            }
-        }
+        Board().apply { runCatching { loadFromFen(fen) } }
     }
 
     val (lightColor, darkColor) = boardColorsForTheme(theme)
+    val useSkinBoard = skin.board != null && theme == "GLASS"
+    val coordLightColor = remember(coordLightHex) { parseHexColor(coordLightHex, Color(0xFFB9B9B9)) }
+    val coordDarkColor = remember(coordDarkHex) { parseHexColor(coordDarkHex, Color(0xFF636363)) }
+    val highlightColor = remember(highlightHex) {
+        parseHexColor(highlightHex, Color(0xFF6D90A6)).copy(alpha = 0.50f)
+    }
+
     val lastFrom = remember(lastMoveUci) {
         if (lastMoveUci.length >= 4) runCatching { Square.valueOf(lastMoveUci.substring(0, 2).uppercase()) }.getOrNull() else null
     }
@@ -248,6 +336,24 @@ fun ChessBoardView(
     }
     val checkedKingSq = remember(board, fen) {
         if (board.isKingAttacked) board.getKingSquare(board.sideToMove) else null
+    }
+
+    val animProgress = remember { Animatable(1f) }
+    LaunchedEffect(moveAnim?.nonce) {
+        if (moveAnim != null) {
+            animProgress.snapTo(0f)
+            animProgress.animateTo(1f, animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing))
+        } else {
+            animProgress.snapTo(1f)
+        }
+    }
+
+    val badgeScale = remember { Animatable(1f) }
+    LaunchedEffect(lastMoveUci, moveBadge) {
+        if (lastMoveUci.isNotBlank() && moveBadge != MoveClass.NONE) {
+            badgeScale.snapTo(0.35f)
+            badgeScale.animateTo(1f, animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing))
+        }
     }
 
     var draggingFrom by remember(fen) { mutableStateOf<Square?>(null) }
@@ -268,8 +374,7 @@ fun ChessBoardView(
             val row = (offset.y / sqPx).toInt().coerceIn(0, 7)
             val file = if (flipped) 7 - col else col
             val rank = if (flipped) row else 7 - row
-            val name = "${'A' + file}${rank + 1}"
-            return runCatching { Square.valueOf(name) }.getOrNull()
+            return runCatching { Square.valueOf("${'A' + file}${rank + 1}") }.getOrNull()
         }
 
         fun squareCenter(sq: Square): Offset {
@@ -291,7 +396,9 @@ fun ChessBoardView(
                         var dragged = false
                         val startPos = down.position
 
-                        if (startSq != null && board.getPiece(startSq) != Piece.NONE && board.getPiece(startSq).pieceSide == board.sideToMove) {
+                        if (startSq != null && board.getPiece(startSq) != Piece.NONE &&
+                            board.getPiece(startSq).pieceSide == board.sideToMove
+                        ) {
                             dragPosPx = down.position
                         }
 
@@ -326,19 +433,31 @@ fun ChessBoardView(
                     }
                 }
         ) {
-            // Сетка 8x8 клеток
+            // Оригинальная текстура доски Chess.com (если скопирована в skin/board.png)
+            if (useSkinBoard && skin.board != null) {
+                Image(
+                    bitmap = skin.board,
+                    contentDescription = null,
+                    contentScale = ContentScale.FillBounds,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+
+            val isSliding = moveAnim != null && animProgress.value < 0.99f
+
             for (row in 0..7) {
                 for (col in 0..7) {
                     val file = if (flipped) 7 - col else col
                     val rank = if (flipped) row else 7 - row
                     val sq = Square.valueOf("${'A' + file}${rank + 1}")
                     val isLight = (file + rank) % 2 != 0
-                    val baseBg = if (isLight) lightColor else darkColor
+                    val baseBg = if (useSkinBoard) Color.Transparent else if (isLight) lightColor else darkColor
                     val piece = board.getPiece(sq)
                     val isLast = sq == lastFrom || sq == lastTo
                     val isSelected = sq == selectedSquare
                     val isCheckedKing = sq == checkedKingSq
                     val isLegal = showLegalMoves && sq in legalTargets
+                    val hideForAnim = isSliding && sq == moveAnim?.to
 
                     Box(
                         modifier = Modifier
@@ -347,34 +466,21 @@ fun ChessBoardView(
                             .background(baseBg)
                     ) {
                         if (isLast) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .background(Color(0x55A7C957))
-                            )
+                            Box(modifier = Modifier.fillMaxSize().background(highlightColor))
                         }
                         if (isSelected) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .background(Color(0x66F5D547))
-                            )
+                            Box(modifier = Modifier.fillMaxSize().background(Color(0x66F5D547)))
                         }
                         if (isCheckedKing) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .background(Color(0x88E53935))
-                            )
+                            Box(modifier = Modifier.fillMaxSize().background(Color(0x88E53935)))
                         }
 
-                        // Координаты на крайних клетках
                         if (col == 0) {
                             Text(
                                 text = "${rank + 1}",
                                 fontSize = 9.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = if (isLight) Color(0xCC2C323B) else Color(0xCCDCE2EA),
+                                color = if (isLight) coordDarkColor else coordLightColor,
                                 modifier = Modifier
                                     .align(Alignment.TopStart)
                                     .padding(start = 2.dp, top = 1.dp)
@@ -385,63 +491,56 @@ fun ChessBoardView(
                                 text = "${'a' + file}",
                                 fontSize = 9.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = if (isLight) Color(0xCC2C323B) else Color(0xCCDCE2EA),
+                                color = if (isLight) coordDarkColor else coordLightColor,
                                 modifier = Modifier
                                     .align(Alignment.BottomEnd)
                                     .padding(end = 2.dp, bottom = 1.dp)
                             )
                         }
 
-                        // Индикатор легального хода
                         if (isLegal) {
                             if (piece == Piece.NONE) {
                                 Box(
                                     modifier = Modifier
                                         .align(Alignment.Center)
-                                        .size(sqDp * 0.30f)
+                                        .size(sqDp * 0.28f)
                                         .clip(CircleShape)
-                                        .background(Color(0x6614161A))
+                                        .background(Color(0x5A0E1014))
                                 )
                             } else {
                                 Box(
                                     modifier = Modifier
                                         .align(Alignment.Center)
                                         .size(sqDp * 0.88f)
-                                        .border(3.dp, Color(0x8814161A), CircleShape)
+                                        .border(3.dp, Color(0x780E1014), CircleShape)
                                 )
                             }
                         }
 
-                        // Фигура (скрываем на исходной клетке, если она сейчас перетаскивается)
-                        if (piece != Piece.NONE && sq != draggingFrom) {
-                            val resId = pieceDrawableRes(piece)
-                            if (resId != 0) {
-                                Image(
-                                    painter = painterResource(resId),
-                                    contentDescription = piece.name,
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .padding(2.dp)
-                                )
-                            }
+                        if (piece != Piece.NONE && sq != draggingFrom && !hideForAnim) {
+                            ChessPieceGraphic(
+                                piece = piece,
+                                skin = skin,
+                                modifier = Modifier.fillMaxSize().padding(1.5.dp)
+                            )
                         }
 
-                        // Векторный значок оценки хода в правом верхнем углу клетки назначения
-                        if (sq == lastTo && moveBadge != MoveClass.NONE && moveBadge.badgeRes != 0) {
-                            Image(
-                                painter = painterResource(moveBadge.badgeRes),
-                                contentDescription = moveBadge.titleRu,
+                        if (sq == lastTo && moveBadge != MoveClass.NONE && !isSliding) {
+                            MoveBadgeGraphic(
+                                moveClass = moveBadge,
+                                skin = skin,
                                 modifier = Modifier
                                     .align(Alignment.TopEnd)
                                     .size(sqDp * 0.44f)
                                     .offset(x = 3.dp, y = (-3).dp)
+                                    .scale(badgeScale.value)
                             )
                         }
                     }
                 }
             }
 
-            // Векторные стрелки поверх фигур (зелёная — подсказка/лучший ход, красная — угроза)
+            // Векторные стрелки поверх фигур
             Canvas(modifier = Modifier.fillMaxSize()) {
                 fun drawChessArrow(uci: String, color: Color) {
                     if (uci.length < 4) return
@@ -457,7 +556,6 @@ fun ChessBoardView(
                         end.x - cos(angle) * headLen * 0.65f,
                         end.y - sin(angle) * headLen * 0.65f
                     )
-
                     drawLine(
                         color = color,
                         start = start,
@@ -465,7 +563,6 @@ fun ChessBoardView(
                         strokeWidth = sqPx * 0.16f,
                         cap = StrokeCap.Round
                     )
-
                     val headWidthAngle = 0.52f
                     val p1 = Offset(
                         end.x - cos(angle - headWidthAngle) * headLen,
@@ -484,29 +581,40 @@ fun ChessBoardView(
                     drawPath(headPath, color)
                 }
 
-                if (threatArrowUci.length >= 4) {
-                    drawChessArrow(threatArrowUci, Color(0xCCE53935))
-                }
-                if (hintArrowUci.length >= 4) {
-                    drawChessArrow(hintArrowUci, Color(0xCC68B647))
-                }
+                if (threatArrowUci.length >= 4) drawChessArrow(threatArrowUci, Color(0xCCE53935))
+                if (hintArrowUci.length >= 4) drawChessArrow(hintArrowUci, Color(0xCC7FA650))
+            }
+
+            // Плавное скольжение фигуры при ходе
+            if (isSliding && moveAnim != null) {
+                val startC = squareCenter(moveAnim.from)
+                val endC = squareCenter(moveAnim.to)
+                val t = animProgress.value
+                val curX = startC.x + (endC.x - startC.x) * t
+                val curY = startC.y + (endC.y - startC.y) * t
+                val half = (sqPx * 0.5f).roundToInt()
+                ChessPieceGraphic(
+                    piece = moveAnim.piece,
+                    skin = skin,
+                    modifier = Modifier
+                        .offset { IntOffset(curX.roundToInt() - half, curY.roundToInt() - half) }
+                        .size(sqDp)
+                        .padding(1.5.dp)
+                )
             }
 
             // Перетаскиваемая фигура под пальцем
             val activeDragSq = draggingFrom
             if (activeDragSq != null) {
                 val dragPiece = board.getPiece(activeDragSq)
-                val resId = pieceDrawableRes(dragPiece)
-                if (resId != 0) {
-                    val half = (sqPx * 0.6f).roundToInt()
-                    Image(
-                        painter = painterResource(resId),
-                        contentDescription = null,
-                        modifier = Modifier
-                            .offset { IntOffset(dragPosPx.x.roundToInt() - half, dragPosPx.y.roundToInt() - half) }
-                            .size(sqDp * 1.2f)
-                    )
-                }
+                val half = (sqPx * 0.6f).roundToInt()
+                ChessPieceGraphic(
+                    piece = dragPiece,
+                    skin = skin,
+                    modifier = Modifier
+                        .offset { IntOffset(dragPosPx.x.roundToInt() - half, dragPosPx.y.roundToInt() - half) }
+                        .size(sqDp * 1.2f)
+                )
             }
         }
     }
@@ -539,13 +647,7 @@ fun EvalHistoryGraph(
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
             val midY = size.height / 2f
-            drawLine(
-                color = Color(0x44FFFFFF),
-                start = Offset(0f, midY),
-                end = Offset(size.width, midY),
-                strokeWidth = 1.5f
-            )
-
+            drawLine(Color(0x44FFFFFF), Offset(0f, midY), Offset(size.width, midY), strokeWidth = 1.5f)
             val stepX = if (moves.size > 1) size.width / (moves.size - 1).toFloat() else size.width
             val linePath = Path()
             val fillPath = Path()
@@ -574,17 +676,8 @@ fun EvalHistoryGraph(
                 val rec = moves[selectedIndex]
                 val whitePct = MoveAnalyzer.cpToWinPercentWhite(rec.evalCpAfter, rec.mateAfter).toFloat() / 100f
                 val selY = size.height * (1f - whitePct).coerceIn(0.04f, 0.96f)
-                drawLine(
-                    color = Color(0xFF81B64C),
-                    start = Offset(selX, 0f),
-                    end = Offset(selX, size.height),
-                    strokeWidth = 2f
-                )
-                drawCircle(
-                    color = Color(0xFF81B64C),
-                    radius = 6f,
-                    center = Offset(selX, selY)
-                )
+                drawLine(Color(0xFF81B64C), Offset(selX, 0f), Offset(selX, size.height), strokeWidth = 2f)
+                drawCircle(Color(0xFF81B64C), radius = 6f, center = Offset(selX, selY))
             }
         }
     }
