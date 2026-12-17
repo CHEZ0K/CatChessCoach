@@ -19,22 +19,63 @@ jobs:
           java-version: 17
 
       - name: Download Official Stockfish ARM64 Binary
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          set -euo pipefail
           mkdir -p app/src/main/jniLibs/arm64-v8a sf_tmp
-          ASSET_URL=$(curl -fsSL https://api.github.com/repos/official-stockfish/Stockfish/releases/latest \
-            | jq -r '.assets[] | select(.name | test("android-armv8-dotprod\\.tar$")) | .browser_download_url' | head -n 1)
-          if [ -z "$ASSET_URL" ] || [ "$ASSET_URL" = "null" ]; then
-            ASSET_URL=$(curl -fsSL https://api.github.com/repos/official-stockfish/Stockfish/releases/latest \
-              | jq -r '.assets[] | select(.name | test("android-armv8\\.tar$")) | .browser_download_url' | head -n 1)
+
+          RELEASES_JSON=$(curl -fsSL \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/official-stockfish/Stockfish/releases?per_page=5")
+
+          ASSET_URL=$(echo "$RELEASES_JSON" | jq -r '
+            [.[] | .assets[] | select(.name | test("android.*(armv8|arm64).*dotprod"; "i"))]
+            | .[0].browser_download_url // empty
+          ')
+
+          if [ -z "$ASSET_URL" ]; then
+            ASSET_URL=$(echo "$RELEASES_JSON" | jq -r '
+              [.[] | .assets[] | select(.name | test("android.*(armv8|arm64)"; "i"))]
+              | .[0].browser_download_url // empty
+            ')
           fi
-          echo "Fetching Stockfish: $ASSET_URL"
-          curl -fSL "$ASSET_URL" -o sf_tmp/sf.tar
-          tar -xf sf_tmp/sf.tar -C sf_tmp
-          SF_BIN=$(find sf_tmp -type f -name 'stockfish*' ! -name '*.tar' | head -n 1)
-          if [ -z "$SF_BIN" ]; then
-            echo "Error: Stockfish binary not found in archive"
+
+          if [ -z "$ASSET_URL" ]; then
+            echo "Доступные ассеты в релизах Stockfish:"
+            echo "$RELEASES_JSON" | jq -r '.[0].assets[].name'
             exit 1
           fi
+
+          echo "Скачиваем: $ASSET_URL"
+          FILE_NAME=$(basename "$ASSET_URL")
+          curl -fSL "$ASSET_URL" -o "sf_tmp/$FILE_NAME"
+
+          case "$FILE_NAME" in
+            *.tar|*.tar.gz|*.tgz|*.tar.xz)
+              tar -xf "sf_tmp/$FILE_NAME" -C sf_tmp
+              ;;
+            *.zip)
+              unzip -o "sf_tmp/$FILE_NAME" -d sf_tmp
+              ;;
+          esac
+
+          SF_BIN=""
+          while IFS= read -r f; do
+            if file "$f" | grep -q "ELF.*ARM aarch64"; then
+              SF_BIN="$f"
+              break
+            fi
+          done < <(find sf_tmp -type f ! -name "*.tar*" ! -name "*.zip")
+
+          if [ -z "$SF_BIN" ]; then
+            echo "ELF aarch64 бинарник не найден. Содержимое архива:"
+            find sf_tmp -type f
+            exit 1
+          fi
+
+          echo "Найден бинарник: $SF_BIN"
           cp "$SF_BIN" app/src/main/jniLibs/arm64-v8a/libstockfish.so
           chmod +x app/src/main/jniLibs/arm64-v8a/libstockfish.so
           file app/src/main/jniLibs/arm64-v8a/libstockfish.so
