@@ -11,18 +11,24 @@ import kotlinx.coroutines.launch
 import ru.chezok.catchess.core.engine.ChessEngine
 import ru.chezok.catchess.core.engine.MemoryPressureLevel
 import ru.chezok.catchess.core.skins.PieceRendererCache
+import ru.chezok.catchess.core.skins.SkinManager
 import javax.inject.Inject
 
 @HiltAndroidApp
 class CatChessApplication : Application() {
 
     @Inject lateinit var pieceRendererCache: PieceRendererCache
+    @Inject lateinit var skinManager: SkinManager
     @Inject lateinit var chessEngine: ChessEngine
 
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     override fun onCreate() {
         super.onCreate()
+        // Preload active skin pieces and sound pack immediately off the main thread.
+        appScope.launch {
+            skinManager.initialize(preloadSquarePx = 256)
+        }
         if (BuildConfig.DEBUG) {
             StrictMode.setThreadPolicy(
                 StrictMode.ThreadPolicy.Builder()

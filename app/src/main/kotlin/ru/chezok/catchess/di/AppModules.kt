@@ -38,6 +38,7 @@ import ru.chezok.catchess.core.engine.ChessEngine
 import ru.chezok.catchess.core.engine.CpuDetector
 import ru.chezok.catchess.core.engine.DefaultBotPersonalityEngine
 import ru.chezok.catchess.core.engine.EcoOpeningDetector
+import ru.chezok.catchess.core.engine.NnueAssetInstaller
 import ru.chezok.catchess.core.engine.ProcessUciTransport
 import ru.chezok.catchess.core.engine.StockfishEngine
 import ru.chezok.catchess.core.engine.SyzygyManager
@@ -110,6 +111,9 @@ object AppModules {
         transportFactory = transportFactory,
         cpuCapabilitiesProvider = {
             CpuDetector.detect(File(context.applicationInfo.nativeLibraryDir))
+        },
+        nnuePathsProvider = {
+            NnueAssetInstaller.installFromAssets(context)
         },
     )
 

@@ -217,6 +217,7 @@ class PlayViewModel @Inject constructor(
 
         viewModelScope.launch {
             runCatching {
+                ensureEngineStarted()
                 chessEngine.newGame()
             }
         }
@@ -464,6 +465,7 @@ class PlayViewModel @Inject constructor(
             val snapshotFen = position.toFen()
             val movesUci = moveRecords.map { it.uci }
             val result = runCatching {
+                ensureEngineStarted()
                 chessEngine.analyzeOnce(
                     position = EnginePosition(fen = FenCodec.STARTPOS_FEN, moves = movesUci),
                     params = GoParams(depth = HINT_SEARCH_DEPTH, moveTimeMs = HINT_TIMEOUT_MS),
@@ -712,6 +714,7 @@ class PlayViewModel @Inject constructor(
 
             val chosenMove: Move = try {
                 runCatching {
+                    ensureEngineStarted()
                     chessEngine.applyOptions(cmd.toUciOptions())
                 }
                 val goParams = cmd.toGoParams(
@@ -1050,6 +1053,12 @@ class PlayViewModel @Inject constructor(
                     )
                 }
             }
+        }
+    }
+
+    private suspend fun ensureEngineStarted() {
+        if (chessEngine.state.value != EngineState.READY) {
+            chessEngine.start()
         }
     }
 

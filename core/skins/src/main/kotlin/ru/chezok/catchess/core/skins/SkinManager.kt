@@ -151,12 +151,15 @@ class SkinManager(
         val soundsChanged = prev.soundPackOwnerId != next.soundPackOwnerId ||
             prev.soundPackRevision != next.soundPackRevision
 
-        if (rendererCache != null && piecesChanged) {
+        val needsPreload = rendererCache != null && (
+            piecesChanged || !rendererCache.isSkinPreloaded(next.pieceSet, next.pieceSetRevision, preloadSquarePx)
+        )
+        if (needsPreload) {
             try {
+                rendererCache!!.bindActiveSkin(next.pieceSet, next.pieceSetRevision)
                 rendererCache.preloadSkin(next.pieceSet, next.pieceSetRevision, preloadSquarePx)
-                rendererCache.bindActiveSkin(next.pieceSet, next.pieceSetRevision)
-            } catch (_: Exception) {
-                // Keep previous active pieces if preloading fails unexpectedly.
+            } catch (e: Exception) {
+                android.util.Log.e("SkinManager", "Failed to preload skin '${next.pieceSet.id}'", e)
             }
         } else {
             rendererCache?.bindActiveSkin(next.pieceSet, next.pieceSetRevision)

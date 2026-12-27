@@ -7,6 +7,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.RectF
+import android.util.Log
 import android.util.LruCache
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.graphics.ImageBitmap
@@ -22,6 +23,11 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import java.io.FileInputStream
 import java.io.InputStream
 import java.util.concurrent.ConcurrentHashMap
@@ -89,6 +95,9 @@ class PieceRendererCache(
     private val inFlight = ConcurrentHashMap<PieceCacheKey, Deferred<ImageBitmap>>()
 
     @Volatile
+    private var boundPieceSet: PieceSetSpec = BuiltInSkins.defaultPieceSet
+
+    @Volatile
     private var boundSkinId: String = BuiltInSkins.DEFAULT_SKIN_ID
 
     @Volatile
@@ -100,9 +109,25 @@ class PieceRendererCache(
     @Volatile
     private var lastBucketPx: Int = 128
 
+    private val _cacheVersion = MutableStateFlow(0)
+    /**
+     * Increments whenever new piece bitmaps are rendered into the cache.
+     * Compose boards observe this to redraw automatically after lazy/async rendering.
+     */
+    val cacheVersion: StateFlow<Int> = _cacheVersion.asStateFlow()
+
     fun bindActiveSkin(pieceSet: PieceSetSpec, skinRevision: Long) {
+        boundPieceSet = pieceSet
         boundSkinId = pieceSet.id
         boundSkinRevision = skinRevision
+    }
+
+    fun isSkinPreloaded(pieceSet: PieceSetSpec, skinRevision: Long, rawSquarePx: Int): Boolean {
+        val bucket = toPixelSizeBucket(rawSquarePx)
+        val dpi = boundDensityDpi
+        return PieceCode.ALL.all { code ->
+            lruCache.get(PieceCacheKey(pieceSet.id, skinRevision, code, bucket, dpi)) != null
+        }
     }
 
     fun toPixelSizeBucket(rawSquarePx: Int): Int {
@@ -112,6 +137,8 @@ class PieceRendererCache(
 
     /**
      * O(1) synchronous lookup for the currently bound active skin.
+     * On a cache miss, schedules deduplicated off-thread rendering so the piece appears
+     * automatically as soon as [cacheVersion] updates.
      * Safe to invoke inside Compose DrawScope.
      */
     fun getPiece(pieceCode: PieceCode, sizePx: Int): ImageBitmap? {
@@ -124,7 +151,20 @@ class PieceRendererCache(
             pixelSizeBucket = bucket,
             densityDpi = boundDensityDpi
         )
-        return getOrNull(key)
+        val cached = getOrNull(key)
+        if (cached == null && !inFlight.containsKey(key)) {
+            val pieceSet = boundPieceSet
+            val revision = boundSkinRevision
+            val dpi = boundDensityDpi
+            scope.launch {
+                runCatching {
+                    getOrRender(pieceSet, revision, pieceCode, bucket, dpi)
+                }.onFailure { err ->
+                    Log.e(TAG, "Failed to render piece $pieceCode for skin '${pieceSet.id}'", err)
+                }
+            }
+        }
+        return cached
     }
 
     /**
@@ -175,6 +215,7 @@ class PieceRendererCache(
                 bitmap.prepareToDraw()
                 val imageBitmap = bitmap.asImageBitmap()
                 lruCache.put(key, imageBitmap)
+                _cacheVersion.update { it + 1 }
                 imageBitmap
             } finally {
                 inFlight.remove(key)
@@ -324,10 +365,7 @@ class PieceRendererCache(
 
         svg.setDocumentWidth(drawW)
         svg.setDocumentHeight(drawH)
-        canvas.save()
-        canvas.translate(left, top)
-        svg.renderToCanvas(canvas, RectF(0f, 0f, drawW, drawH))
-        canvas.restore()
+        svg.renderToCanvas(canvas, RectF(left, top, left + drawW, top + drawH))
         return bitmap
     }
 
@@ -385,6 +423,7 @@ class PieceRendererCache(
     }
 
     companion object {
+        private const val TAG = "PieceRendererCache"
         private val SIZE_BUCKETS = intArrayOf(64, 96, 128, 160, 192, 256, 320, 384, 512)
         private const val MIN_CLAMPED_PX = 32
         private const val MAX_BUCKET_PX = 512

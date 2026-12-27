@@ -156,8 +156,8 @@ object BuiltInSkins {
                 SoundAssetRef(
                     event = event,
                     resolvedFrom = event,
-                    format = AudioFormat.OGG,
-                    ref = AssetRef.BundledAsset("skins/default/sounds/${event.fileKey}.ogg")
+                    format = AudioFormat.WAV,
+                    ref = AssetRef.BundledAsset("skins/default/sounds/${event.fileKey}.wav")
                 )
             }
         )

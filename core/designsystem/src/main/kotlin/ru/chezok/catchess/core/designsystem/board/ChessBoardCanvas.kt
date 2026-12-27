@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -122,6 +123,7 @@ fun ChessBoardCanvas(
 ) {
     val textMeasurer = rememberTextMeasurer()
     val density = LocalDensity.current
+    val cacheVersion = pieceRendererCache?.cacheVersion?.collectAsState()?.value ?: 0
 
     // Piece move animation (140ms)
     val moveAnimProgress = remember { Animatable(1f) }
@@ -287,6 +289,9 @@ fun ChessBoardCanvas(
                 .fillMaxSize()
                 .then(gestureModifier),
         ) {
+            // Read cacheVersion inside DrawScope so newly rendered bitmaps trigger redraw immediately.
+            @Suppress("UNUSED_EXPRESSION")
+            cacheVersion
             val sqSize = size.width / 8f
             val sqInt = sqSize.roundToInt().coerceAtLeast(1)
 

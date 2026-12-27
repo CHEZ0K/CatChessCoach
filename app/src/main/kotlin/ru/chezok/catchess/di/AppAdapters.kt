@@ -26,6 +26,7 @@ import ru.chezok.catchess.core.engine.ChessEngine
 import ru.chezok.catchess.core.engine.EcoLocale
 import ru.chezok.catchess.core.engine.EcoOpeningDetector
 import ru.chezok.catchess.core.engine.EnginePosition
+import ru.chezok.catchess.core.engine.EngineState
 import ru.chezok.catchess.core.engine.GoParams
 import ru.chezok.catchess.core.engine.UciScore
 
@@ -45,6 +46,9 @@ class EngineAnalysisAdapter(
         multiPv: Int,
         keepHash: Boolean,
     ): EngineEvaluationSnapshot {
+        if (chessEngine.state.value != EngineState.READY) {
+            chessEngine.start().getOrThrow()
+        }
         val pos = if (movesFromStart.isEmpty()) {
             EnginePosition(fen = fen)
         } else {
