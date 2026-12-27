@@ -136,6 +136,9 @@ jobs:
           COMMON_CXX="-DNNUE_EMBEDDING_OFF -fPIE -O3 -DNDEBUG"
           COMMON_LD="-pie -static-libstdc++ -Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384"
 
+          # Android Bionic bundles pthread/rt into libc.so; remove desktop-only -lpthread/-lrt flags.
+          sed -i 's/-lpthread//g; s/-lrt//g' Makefile
+
           build_variant() {
             local ARCH_NAME="$1"
             local OUT_NAME="$2"

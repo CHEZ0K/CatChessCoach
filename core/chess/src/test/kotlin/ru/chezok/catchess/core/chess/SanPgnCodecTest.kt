@@ -29,7 +29,7 @@ class SanPgnCodecTest {
         assertEquals(ra5a3.raw, SanCodec.parseSan(rankPos, "R5a3")!!.raw)
 
         // Both file and rank disambiguation: three queens on a1, a5, e1 all reaching e5.
-        val bothPos = Position.fromFen("7k/8/8/Q7/8/8/8/Q3Q2K w - - 0 1")
+        val bothPos = Position.fromFen("6k1/8/8/Q7/8/8/8/Q3Q2K w - - 0 1")
         val qa1e5 = bothPos.findMoveByUci("a1e5")!!
         assertEquals("Qa1e5", SanCodec.toSan(bothPos, qa1e5))
         assertEquals(qa1e5.raw, SanCodec.parseSan(bothPos, "Qa1e5")!!.raw)
