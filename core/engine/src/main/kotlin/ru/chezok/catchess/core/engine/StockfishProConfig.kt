@@ -182,12 +182,14 @@ object CpuTopologyClassifier {
         return ThermalLevel.fromPowerManagerStatus(pm.currentThermalStatus)
     }
 
-    private fun readPositiveLong(file: File): Long? = try {
-        if (!file.exists() || !file.canRead()) return null
-        val value = file.readText().trim().toLongOrNull() ?: return null
-        if (value > 0L) value else null
-    } catch (_: Throwable) {
-        null
+    private fun readPositiveLong(file: File): Long? {
+        return try {
+            if (!file.exists() || !file.canRead()) return null
+            val value = file.readText().trim().toLongOrNull() ?: return null
+            if (value > 0L) value else null
+        } catch (_: Throwable) {
+            null
+        }
     }
 }
 

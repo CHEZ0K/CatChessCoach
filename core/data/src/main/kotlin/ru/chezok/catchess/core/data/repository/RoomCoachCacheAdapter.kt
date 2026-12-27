@@ -112,11 +112,13 @@ class RoomCoachCacheAdapter(
             removed
         }
 
-    override suspend fun clear(profileId: String?) = withContext(Dispatchers.IO) {
-        if (profileId == null) {
-            dao.clearAll()
-        } else {
-            dao.clearForProfile(profileId)
+    override suspend fun clear(profileId: String?) {
+        withContext(Dispatchers.IO) {
+            if (profileId == null) {
+                dao.clearAll()
+            } else {
+                dao.clearForProfile(profileId)
+            }
         }
     }
 

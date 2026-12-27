@@ -413,7 +413,7 @@ class GameJournalRepositoryImpl(
     ): List<Long> = withContext(Dispatchers.IO) {
         if (moves.isEmpty()) return@withContext emptyList()
         database.withTransaction {
-            val parent = moveDao.getById(parentMoveId) ?: return@withContext emptyList()
+            val parent = moveDao.getById(parentMoveId) ?: return@withTransaction emptyList()
             val firstBranchOrder = moveDao.nextBranchOrder(parentMoveId)
             val insertedIds = ArrayList<Long>(moves.size)
             var currentParentId = parentMoveId

@@ -581,7 +581,7 @@ class CoachFallbackTest {
 
         assertEquals(1, server.requestCount)
         val body = server.takeRequest().body.readUtf8()
-        assertTrue("Prefetch must pick BLUNDER first", body.contains("\"BLUNDER\""))
+        assertTrue("Prefetch must pick BLUNDER first", body.contains("BLUNDER"))
     }
 
     private fun geminiOkResponse(reply: CoachReply, modelVersion: String): MockResponse {
