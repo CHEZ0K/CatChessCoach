@@ -283,6 +283,7 @@ class AnalysisPipeline(
                 config = config,
                 cacheHits = cacheHits
             )
+            awaitActiveOrCancelled()
             snapshots[posPly] = eval
 
             val elapsed = (clockMs() - stepStart).coerceAtLeast(1L)
@@ -384,6 +385,7 @@ class AnalysisPipeline(
                 config = config,
                 cacheHits = cacheHits
             )
+            if (cancelled.get()) throw CancellationException("Analysis cancelled")
             snapshots[posPly] = deepEval
             deepenedPositionPlies.add(posPly)
 
@@ -423,6 +425,7 @@ class AnalysisPipeline(
                     fen = fens[posPly],
                     config = config
                 )
+                if (cancelled.get()) throw CancellationException("Analysis cancelled")
                 if (threat != null) {
                     threatsByPositionPly[posPly] = threat
                 }
@@ -1033,6 +1036,9 @@ class AnalysisPipeline(
         currentPly: Int?,
         etaMs: Long?
     ) {
+        if (cancelled.get() && phase != ReviewStage.CANCELLED) {
+            return
+        }
         val fraction = if (totalSteps <= 0) {
             if (phase == ReviewStage.COMPLETED) 1f else 0f
         } else {
