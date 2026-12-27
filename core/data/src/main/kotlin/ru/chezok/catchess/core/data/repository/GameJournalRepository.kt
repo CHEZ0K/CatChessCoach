@@ -22,7 +22,7 @@ import ru.chezok.catchess.core.data.db.MoveAnalysisEntity
  * Strips FTS4 operators and wraps each term as a quoted prefix token ("term"*).
  */
 object FtsQuerySanitizer {
-    private val NON_TOKEN_CHARS = Regex("""["*^():\-+{}~\\/]""")
+    private val NON_TOKEN_CHARS = Regex("""["*^():\-+{}~\\/!?]""")
     private val WHITESPACE = Regex("""\s+""")
 
     fun sanitize(raw: String?): String? {

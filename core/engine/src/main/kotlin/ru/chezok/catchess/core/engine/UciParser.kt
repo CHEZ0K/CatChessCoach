@@ -316,8 +316,15 @@ object UciParser {
         if (unsigned != null) {
             return unsigned.coerceAtMost(Long.MAX_VALUE.toULong()).toLong()
         }
-        val signed = token.toLongOrNull() ?: return null
-        return if (signed < 0L) 0L else signed
+        val signed = token.toLongOrNull()
+        if (signed != null) {
+            return if (signed < 0L) 0L else signed
+        }
+        // Handle integers larger than ULong.MAX_VALUE (e.g. 99999999999999999999).
+        if (token.all { it in '0'..'9' }) {
+            return Long.MAX_VALUE
+        }
+        return null
     }
 
     private fun parseClampedInt(token: String?): Int? {

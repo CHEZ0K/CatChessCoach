@@ -748,7 +748,7 @@ class PlayViewModel @Inject constructor(
                                 isTablebaseLoss = (info.score as? UciScore.Tablebase)?.isWin == false,
                                 styleFeatures = MoveStyleFeatures(
                                     isCapture = parsedMove.isCapture,
-                                    isCastle = parsedMove.isCastle,
+                                    isCastling = parsedMove.isCastle,
                                 ),
                             )
                         }

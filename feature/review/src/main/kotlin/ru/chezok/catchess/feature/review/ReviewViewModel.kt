@@ -1150,7 +1150,7 @@ class ReviewViewModel @Inject constructor(
         if (uci.length < 4 || uci == "0000") return null
         val from = Square.indexFromName(uci.substring(0, 2))
         val to = Square.indexFromName(uci.substring(2, 4))
-        return if (from != Square.NONE && to != Square.NONE && from != to) from to else null
+        return if (from != Square.NONE && to != Square.NONE && from != to) Pair(from, to) else null
     }
 }
 

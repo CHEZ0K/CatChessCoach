@@ -566,6 +566,7 @@ class UciParserAndConfigTest {
         }
     }
 
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     @Test
     fun stockfishEngine_fallsBackFromI8mmAndBlocksForbiddenOptions() = runTest {
         val transports = mutableListOf<FakeUciTransport>()
@@ -588,6 +589,7 @@ class UciParserAndConfigTest {
                 )
             },
             onVariantBlacklisted = { blacklisted.add(it) },
+            ioDispatcher = kotlinx.coroutines.test.UnconfinedTestDispatcher(testScheduler),
             handshakeTimeoutMs = 300L,
             readyTimeoutMs = 500L,
         )
