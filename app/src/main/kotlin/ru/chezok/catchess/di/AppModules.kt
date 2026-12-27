@@ -71,7 +71,8 @@ object AppModules {
 
     @Provides
     @Singleton
-    fun provideStatsAggregator(): JournalStatsAggregator = JournalStatsAggregator()
+    fun provideStatsAggregator(db: CatChessDatabase): JournalStatsAggregator =
+        JournalStatsAggregator(db)
 
     @Provides
     @Singleton
@@ -164,7 +165,7 @@ object AppModules {
             cacheRepository = cacheRepository,
             openingBook = openingBookPort,
             seeProvider = { posBefore, move -> see.evaluate(posBefore, move) },
-            motifProvider = { posBefore, move, posAfter, _, _, _ ->
+            motifProvider = { posBefore, posAfter, move, _, _, _, _ ->
                 motifDetector.detect(posBefore, posAfter, move).map { it.motif }
             },
         )

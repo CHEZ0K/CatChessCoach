@@ -45,12 +45,12 @@ class CatChessApplication : Application() {
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
         pieceRendererCache.onTrimMemory(level)
-        val pressure = when {
+        val pressure: MemoryPressureLevel? = when {
             level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL -> MemoryPressureLevel.CRITICAL
             level >= ComponentCallbacks2.TRIM_MEMORY_MODERATE -> MemoryPressureLevel.MODERATE
-            else -> MemoryPressureLevel.NONE
+            else -> null
         }
-        if (pressure != MemoryPressureLevel.NONE) {
+        if (pressure != null) {
             appScope.launch {
                 chessEngine.onMemoryPressure(pressure)
             }

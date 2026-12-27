@@ -21,7 +21,7 @@ import ru.chezok.catchess.core.chess.Color
 import ru.chezok.catchess.core.chess.FenCodec
 import ru.chezok.catchess.core.data.db.CoachCacheDao
 import ru.chezok.catchess.core.data.db.CoachCacheEntity
-import ru.chezok.catchess.core.data.db.CoachCacheSource
+import ru.chezok.catchess.core.data.repository.CoachCacheSource
 import ru.chezok.catchess.core.engine.ChessEngine
 import ru.chezok.catchess.core.engine.EcoLocale
 import ru.chezok.catchess.core.engine.EcoOpeningDetector

@@ -55,7 +55,7 @@ fun HomeScreen(
     LazyColumn(
         modifier = modifier
             .fillMaxSize()
-            .background(CatChessPalette.BgRoot)
+            .background(CatChessPalette.BgCanvas)
             .statusBarsPadding()
             .navigationBarsPadding(),
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 20.dp),
