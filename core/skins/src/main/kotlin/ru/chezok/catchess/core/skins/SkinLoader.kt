@@ -1116,7 +1116,7 @@ class SkinLoader(
                 result[event] = priority to file
             }
         }
-        return result
+        return result.mapValues { it.value.second }
     }
 
     private fun rewriteAssetPaths(skin: SkinPack, preparedDir: File, targetDir: File): SkinPack {

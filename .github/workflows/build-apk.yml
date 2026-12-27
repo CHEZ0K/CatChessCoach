@@ -206,7 +206,7 @@ jobs:
           gradle-version: ${{ env.GRADLE_VERSION }}
 
       - name: Run Android unit tests
-        run: gradle testDebugUnitTest --no-daemon --stacktrace
+        run: gradle testDebugUnitTest --continue --no-daemon --stacktrace
 
       - name: Assemble signed Release APK (or Debug fallback without secrets)
         id: build
