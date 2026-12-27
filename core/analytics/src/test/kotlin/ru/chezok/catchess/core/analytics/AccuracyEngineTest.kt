@@ -104,7 +104,9 @@ class AccuracyEngineTest {
 
         val summary = AccuracyEngine.summarizeGame(moves)
         assertEquals(17.50, summary.harmonicMean ?: -1.0, 0.05)
-        assertTrue((summary.overallAccuracy ?: 0.0) in 40.0..60.0)
+        // 20 flat moves have weight 0.5 each (total 10.0), while the blunder spike is clamped to 12.0.
+        assertEquals(45.45, summary.volatilityWeightedMean ?: -1.0, 0.05)
+        assertEquals(31.48, summary.overallAccuracy ?: -1.0, 0.05)
         assertEquals(20, summary.maxBestMoveStreak)
         assertEquals(20, summary.classificationCounts[MoveClassification.BEST])
         assertEquals(1, summary.classificationCounts[MoveClassification.BLUNDER])
