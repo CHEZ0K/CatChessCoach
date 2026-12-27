@@ -210,7 +210,7 @@ object AppModules {
 
     @Provides
     @Singleton
-    fun provideLlmProviders(): Map<ProviderType, LlmProvider> = mapOf(
+    fun provideLlmProviders(): Map<ProviderType, @JvmSuppressWildcards LlmProvider> = mapOf(
         ProviderType.GEMINI to GeminiProvider(),
         ProviderType.OPENAI_COMPATIBLE to OpenAiCompatibleProvider(),
     )
@@ -218,7 +218,7 @@ object AppModules {
     @Provides
     @Singleton
     fun provideFallbackOrchestrator(
-        providers: Map<ProviderType, LlmProvider>,
+        providers: Map<ProviderType, @JvmSuppressWildcards LlmProvider>,
         apiKeyVault: ApiKeyVault,
     ): GeminiFallbackOrchestrator = GeminiFallbackOrchestrator(
         providers = providers,
